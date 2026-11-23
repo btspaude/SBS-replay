@@ -12,7 +12,8 @@
 //   plotPulseStudyPositions("CDet_run6077_pulse_pixel_timing.conf", "positions", 19, 30);
 //   plotPulseStudyPositionCorrelations("CDet_run6077_pulse_pixel_timing.conf", "correlations", 30);
 //   plotPulseStudyBars("CDet_run6077_pulse_pixel_timing.conf", "bars_y", true);
-//   plotPulseStudyEventMaps("CDet_run6077_pulse_pixel_timing.conf", "event_maps", -1);
+//   plotPulseStudyEventMaps(-1, "CDet_run6077_pulse_pixel_timing.conf", "event_maps");
+//   plotPulseStudyEventMaps(25, "CDet_run6077_pulse_pixel_timing.conf"); // Uses the config output tag.
 // Background plots, including matched rx canvases for multiple/single pulses in bar 30:
 //   plotPulseStudyBackground("CDet_run6077_pulse_pixel_timing.conf", "multiplicity", 19, 30);
 // Shares CDet_run<run>_pulse_pixel_timing.conf with the pulse-timing macro.
@@ -2942,8 +2943,9 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
 // Detector occupancy and one ECal-selected saved event. No secondary rx/ellipse cut.
 // eventIndex is the saved-vector index, NOT the replay event number; -1 chooses the first.
 // Single-event maps/counts ALWAYS require the configured position dt coincidence window.
-void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
-                            const char* outputTag = nullptr, Long64_t eventIndex = -1)
+void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
+                            const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
+                            const char* outputTag = nullptr)
 {
   TEnv config;
   if (!configFile || !configFile[0] || config.ReadFile(configFile, kEnvLocal) != 0 || config.GetValue("config.version", 0) != 1) {
@@ -2991,7 +2993,7 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
   const int ecalMapYBins = std::max(1,int(std::ceil((ecalMapYMax-ecalMapYMin)/ecalMapWidth-1.e-10)));
   const double ecalMapXUpper = ecalMapXMin+ecalMapXBins*ecalMapWidth;
   const double ecalMapYUpper = ecalMapYMin+ecalMapYBins*ecalMapWidth;
-  TString tag = outputTag ? outputTag : config.GetValue("pulse_study.output_tag", "");
+  TString tag = outputTag && outputTag[0] ? outputTag : config.GetValue("pulse_study.output_tag", "");
   const int run = pulseStudyRunNumber > 0 ? pulseStudyRunNumber : config.GetValue("analysis.run_number", 0);
   if (tag.IsNull()) tag = TString::Format("run%d", run);
   const TString allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
@@ -3219,6 +3221,7 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
       "Geometry DB: " + geometryFile,
       "Dashed guides lie at each bar midpoint in x (midpoint of its outer valid pixel centers), extending only over that bar y center +/- 0.25 m. Aligned-x mode also aligns the geometry guides.",
       "One count per accepted pulse, not unique pixel. Bar counts include every bar, including zero-hit bars; coordinates do not affect counts.",
+      "Single-event layer maps label every displayed pulse with its stored ecal_residual dt (ns), before y correction. Labels sharing a location are separated vertically and connected to their pulse positions; dense events use taller canvases. Pulses outside mapped geometry have no location label but still contribute to bar counts.",
       "Both layers are displayed separately. Position maps require finite coordinates; overflow remains outside displayed axes. Counts use no display-bound cut."
   })) return;
 
@@ -3257,6 +3260,8 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
   }
   hPulseEventBarHits = new TH1D("hPulseEventBarHits", TString::Format("%s, saved event %lld: coincident pulses;CDet bar number;Pulses in event", runLabel.Data(), eventIndex), numBars, -.5, numBars-.5);
   hPulseEventBarHits->SetDirectory(nullptr);
+  struct EventMapPulse { size_t hit; double x, y, dt; };
+  std::vector<EventMapPulse> eventMapPulses[2];
   for (size_t event = 0; event < nEvents; ++event) {
     if (!goodECal(event)) continue;
     for (size_t hit = 0; hit < vPulseID[event].size(); ++hit) {
@@ -3270,7 +3275,10 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
       const double x = positions[event][hit], y = vPulseY[event][hit];
       if (std::isfinite(x) && std::isfinite(y)) {
         if (!dtCut || coincidence) hPulseDetectorMap[layer]->Fill(y, x);
-        if (Long64_t(event) == eventIndex && coincidence) hPulseEventMap[layer]->Fill(y, x);
+        if (Long64_t(event) == eventIndex && coincidence) {
+          const int bin = hPulseEventMap[layer]->Fill(y, x);
+          if (bin > 0) eventMapPulses[layer].push_back({hit,x,y,dt});
+        }
       }
       if (Long64_t(event) == eventIndex && coincidence) hPulseEventBarHits->Fill(bar);
     }
@@ -3280,8 +3288,12 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
     const double colorMax = std::max(1., std::max(histograms[0]->GetMaximum(), histograms[1]->GetMaximum()));
     for (int layer = 0; layer < 2; ++layer) {
       TH2Poly* hist = histograms[layer];
-      TCanvas* canvas = new TCanvas(TString::Format(single ? "cPulseEventMapL%d" : "cPulseDetectorMapL%d", layer+1), hist->GetTitle(), 1200, 742);
-      canvas->SetCanvasSize(1200, 742); canvas->SetLeftMargin(.12); canvas->SetRightMargin(.15); canvas->SetTopMargin(single ? .17 : .10);
+      const size_t negativeY = std::count_if(eventMapPulses[layer].begin(),eventMapPulses[layer].end(),[](const EventMapPulse& p){return p.y < 0.;});
+      const size_t maxSidePulses = std::max(negativeY,eventMapPulses[layer].size()-negativeY);
+      // Final event-map frame height is 58% after the 15% cut footer is added.
+      const int canvasHeight = single ? std::max(742,int(std::ceil((maxSidePulses+1)*20./.58))) : 742;
+      TCanvas* canvas = new TCanvas(TString::Format(single ? "cPulseEventMapL%d" : "cPulseDetectorMapL%d", layer+1), hist->GetTitle(), 1200, canvasHeight);
+      canvas->SetCanvasSize(1200, canvasHeight); canvas->SetLeftMargin(.12); canvas->SetRightMargin(.15); canvas->SetTopMargin(single ? .17 : .10);
       hist->SetStats(false); hist->SetMinimum(0); hist->SetMaximum(colorMax); hist->Draw("COLZ0"); // Leave empty geometry cells white.
       for (int bar = layer*84; bar < (layer+1)*84; ++bar) {
         const auto& b = mapBars[bar];
@@ -3304,6 +3316,37 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
         }
         if (locations->GetN()) locations->Draw("P SAME");
         else delete locations;
+        // Separate nearby dt labels on each detector side. Keep one label per
+        // pulse, including multiple pulses in the same pixel or histogram bin.
+        const double spacing = 20.*(eventXMax-eventXMin)/(.58*canvasHeight);
+        const double halfHeight = 8.*(eventXMax-eventXMin)/(.58*canvasHeight);
+        const double boxWidth = 80.*(eventYMax-eventYMin)/(.73*1200.);
+        for (int side = 0; side < 2; ++side) {
+          std::vector<EventMapPulse> pulses;
+          for (const auto& pulse : eventMapPulses[layer]) if ((pulse.y >= 0.) == bool(side)) pulses.push_back(pulse);
+          if (pulses.empty()) continue;
+          std::stable_sort(pulses.begin(),pulses.end(),[](const EventMapPulse& a,const EventMapPulse& b){return a.x < b.x;});
+          const double low = eventXMin+.5*spacing, high = eventXMax-.5*spacing;
+          std::vector<double> labelX(pulses.size());
+          for (size_t i = 0; i < pulses.size(); ++i) {
+            labelX[i] = std::max(low,std::min(high,pulses[i].x));
+            if (i) labelX[i] = std::max(labelX[i],labelX[i-1]+spacing);
+          }
+          labelX.back() = std::min(labelX.back(),high);
+          for (size_t i = pulses.size()-1; i > 0; --i) labelX[i-1] = std::min(labelX[i-1],labelX[i]-spacing);
+          for (size_t i = 0; i < pulses.size(); ++i) {
+            const auto& pulse = pulses[i];
+            const double gap = .025*(eventYMax-eventYMin);
+            const double left = std::max(eventYMin,std::min(eventYMax-boxWidth,side ? pulse.y-gap-boxWidth : pulse.y+gap));
+            TLine* connector = new TLine(pulse.y,pulse.x,side ? left+boxWidth : left,labelX[i]);
+            connector->SetBit(kCanDelete); connector->SetLineColor(kGray+2); connector->Draw();
+            TBox* background = new TBox(left,labelX[i]-halfHeight,left+boxWidth,labelX[i]+halfHeight);
+            background->SetBit(kCanDelete); background->SetFillColor(kWhite); background->SetLineColor(kWhite); background->Draw();
+            TLatex* label = new TLatex(left+.5*boxWidth,labelX[i],TString::Format("%.1f ns",pulse.dt));
+            label->SetName(TString::Format("pulseEventDtL%dHit%zu",layer+1,pulse.hit)); label->SetBit(kCanDelete);
+            label->SetTextFont(43); label->SetTextSize(13); label->SetTextAlign(22); label->Draw();
+          }
+        }
         TLegend* ecalLegend = new TLegend(.12,.845,.85,.90);
         ecalLegend->SetName("pulseEventECalLegend"); ecalLegend->SetBit(kCanDelete);
         ecalLegend->SetBorderSize(0); ecalLegend->SetFillColor(kWhite); ecalLegend->SetTextSize(.027);
