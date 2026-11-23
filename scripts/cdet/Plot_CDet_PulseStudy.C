@@ -27,6 +27,7 @@
 // Add your pulse readers, vectors and hit cuts in the marked sections below.
 
 #include <TChain.h>
+#include <TBox.h>
 #include <TCanvas.h>
 #include <TEnv.h>
 #include <TF1.h>
@@ -2967,6 +2968,7 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
   const double ecalMapXMax = config.GetValue("pulse_study.ecal_map_x_max_m", 1.53);
   const double ecalMapYMin = config.GetValue("pulse_study.ecal_map_y_min_m", -.68);
   const double ecalMapYMax = config.GetValue("pulse_study.ecal_map_y_max_m", .68);
+  const double ecalBlockWidth = config.GetValue("pulse_study.ecal_map_block_width_m", .0425);
   auto validWindow = [](double a, double b) { return std::isfinite(a) && std::isfinite(b) && a < b; };
   if (!validWindow(dtmin, dtmax) || !validWindow(lemin, lemax) ||
       (energyCut && (!std::isfinite(emin) || (energyMaxCut && !validWindow(emin, emax)))) ||
@@ -2978,6 +2980,7 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
   }
   if (!validWindow(ecalMapXMin, ecalMapXMax) || !validWindow(ecalMapYMin, ecalMapYMax) ||
       !std::isfinite(ecalMapWidth) || ecalMapWidth <= 0 ||
+      !std::isfinite(ecalBlockWidth) || ecalBlockWidth <= 0 ||
       !std::isfinite((ecalMapXMax-ecalMapXMin)/ecalMapWidth) || !std::isfinite((ecalMapYMax-ecalMapYMin)/ecalMapWidth) ||
       (std::ceil((ecalMapXMax-ecalMapXMin)/ecalMapWidth)+2.)*(std::ceil((ecalMapYMax-ecalMapYMin)/ecalMapWidth)+2.) > std::numeric_limits<int>::max()) {
     std::cerr << "[CDet event maps] Invalid ECal map bounds or bin width.\n"; return;
@@ -3011,6 +3014,54 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
         (!energyCut || (energy > emin && (!energyMaxCut || energy < emax))) &&
         (!timeCut || (time > tmin && time < tmax));
   };
+  // Use explicit block centers: the ECal rows do not form one rectangular grid.
+  TString ecalGeometryFile = config.GetValue("pulse_study.ecal_map_database_file", "../../DB/db_earm.ecal.dat");
+  gSystem->ExpandPathName(ecalGeometryFile);
+  if (!ecalGeometryFile.BeginsWith("/")) ecalGeometryFile = TString(gSystem->DirName(configFile)) + "/" + ecalGeometryFile;
+  std::ifstream ecalGeometry(ecalGeometryFile.Data());
+  if (!ecalGeometry) { std::cerr << "[CDet event maps] Cannot read ECal geometry DB: " << ecalGeometryFile << '\n'; return; }
+  std::map<std::string,std::vector<double>> ecalDB = {{"xpos",{}},{"ypos",{}},{"nrows",{}},{"ncols",{}}};
+  std::map<std::string,int> ecalDBBlocks;
+  std::string ecalLine, ecalReading;
+  while (std::getline(ecalGeometry,ecalLine)) {
+    ecalLine = ecalLine.substr(0,ecalLine.find('#'));
+    const auto equals = ecalLine.find('=');
+    if (equals != std::string::npos) {
+      std::istringstream keyInput(ecalLine.substr(0,equals));
+      std::string key; keyInput >> key; ecalReading.clear();
+      const std::string prefix = "earm.ecal.";
+      if (key.compare(0,prefix.size(),prefix) == 0 && ecalDB.count(key.substr(prefix.size()))) {
+        ecalReading = key.substr(prefix.size()); ++ecalDBBlocks[ecalReading];
+      }
+      ecalLine = ecalLine.substr(equals+1);
+    }
+    if (ecalLine.find('[') != std::string::npos) ecalReading.clear();
+    if (ecalReading.empty()) continue;
+    std::istringstream numbers(ecalLine);
+    double value; while (numbers >> value) ecalDB[ecalReading].push_back(value);
+  }
+  for (const auto& item : ecalDB) {
+    if (ecalDBBlocks[item.first] != 1 || item.second.empty()) {
+      std::cerr << "[CDet event maps] Missing/ambiguous ECal geometry DB key: " << item.first << '\n'; return;
+    }
+  }
+  if (ecalDB["nrows"].size() != 1 || ecalDB["nrows"][0] != double(ecalDB["ncols"].size())) {
+    std::cerr << "[CDet event maps] Inconsistent ECal row/column counts.\n"; return;
+  }
+  double nECalBlocks = 0.;
+  for (double columns : ecalDB["ncols"]) {
+    if (!std::isfinite(columns) || columns <= 0. || std::floor(columns) != columns) {
+      std::cerr << "[CDet event maps] Invalid ECal column count.\n"; return;
+    }
+    nECalBlocks += columns;
+  }
+  if (nECalBlocks != double(ecalDB["xpos"].size()) || nECalBlocks != double(ecalDB["ypos"].size())) {
+    std::cerr << "[CDet event maps] ECal block centers do not match row/column counts.\n"; return;
+  }
+  for (const auto* positions : {&ecalDB["xpos"],&ecalDB["ypos"]})
+    for (double position : *positions) if (!std::isfinite(position) || std::abs(position) >= 900.) {
+      std::cerr << "[CDet event maps] Invalid ECal block center.\n"; return;
+    }
   if (!PulseStudyWriteCutReport(directory + "/plotPulseStudyEventMaps_ecal_cuts.txt", "plotPulseStudyEventMaps", configFile, config, {
       energyCut ? PulseStudyEnergyCutLabel(emin, emax, energyMaxCut) : TString("No secondary ECal energy window."),
       timeCut ? TString::Format("ECal time: %.12g < t_ECal < %.12g ns", tmin, tmax) : TString("No secondary ECal time window."),
@@ -3018,7 +3069,9 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
       "No CDet LE, ToT, rx/ry, dt, ellipse, calibration or eligibility requirement on this ECal map."
     }, {
       TString::Format("ECal y horizontal: [%.12g,%.12g] m (%d bins); x vertical: [%.12g,%.12g] m (%d bins); exact bin width %.12g m on both axes.", ecalMapYMin, ecalMapYUpper, ecalMapYBins, ecalMapXMin, ecalMapXUpper, ecalMapXBins, ecalMapWidth),
-      "Coordinates are earm.ecal.x/y at ECal, not projected back to CDet. Bin size is a display grid, not a DB block-geometry reconstruction."
+      "Coordinates are earm.ecal.x/y at ECal, not projected back to CDet. Bin size is a display grid, independent of the block outlines.",
+      "ECal block-center DB: " + ecalGeometryFile,
+      TString::Format("Block outlines: %zu DB centers; nominal square width %.12g m, independent of histogram bins. Outlines are clipped to display bounds and do not change counts or cuts.",ecalDB["xpos"].size(),ecalBlockWidth)
     }, true)) return;
   delete gROOT->GetListOfCanvases()->FindObject("cPulseECalMap"); delete hPulseECalMap;
   hPulseECalMap = new TH2D("hPulseECalMap", TString::Format("%s: all ECal-selected events;Native ECal y (m);Native ECal x (m);Events", runLabel.Data()),
@@ -3032,6 +3085,15 @@ void plotPulseStudyEventMaps(const char* configFile = "CDet_run6077_pulse_pixel_
   TCanvas* ecalCanvas = new TCanvas("cPulseECalMap", hPulseECalMap->GetTitle(), 1200, 742);
   ecalCanvas->SetCanvasSize(1200, 742); ecalCanvas->SetTopMargin(.10); ecalCanvas->SetLeftMargin(.12); ecalCanvas->SetRightMargin(.15);
   hPulseECalMap->SetMinimum(0); hPulseECalMap->Draw("COLZ");
+  for (size_t block = 0; block < ecalDB["xpos"].size(); ++block) {
+    const double x = ecalDB["xpos"][block], y = ecalDB["ypos"][block];
+    const double y1 = std::max(ecalMapYMin,y-.5*ecalBlockWidth), y2 = std::min(ecalMapYUpper,y+.5*ecalBlockWidth);
+    const double x1 = std::max(ecalMapXMin,x-.5*ecalBlockWidth), x2 = std::min(ecalMapXUpper,x+.5*ecalBlockWidth);
+    if (x1 >= x2 || y1 >= y2) continue;
+    TBox* outline = new TBox(y1,x1,y2,x2); // Native y horizontal, x vertical.
+    outline->SetUniqueID(block+1); outline->SetBit(kCanDelete); outline->SetFillStyle(0);
+    outline->SetLineColor(kGray+2); outline->SetLineWidth(1); outline->Draw("l");
+  }
   PulseStudySaveCanvas(ecalCanvas, directory + "/ecal_xy.pdf");
   std::cout << "[CDet event maps] ECal map: " << hPulseECalMap->GetEntries() << " events (includes zero-CDet events), exact " << ecalMapWidth*100. << " cm bins.\n";
   const size_t nEvents = vPulseID.size();
