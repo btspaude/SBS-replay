@@ -2487,7 +2487,7 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
         "Finite plotted coordinates required per histogram; each accepted pulse counted once per applicable scope.",
         "ECal projected coordinate = native ECal coordinate * pixel z / ECal z. Native ECal coordinates are unprojected.",
         "Raw/corrected CDet x vs projected ECal x overlays: ProfileX mean CDet x in each ECal-x bin, with errors on the mean, computed from regular TH2 bins (bin-center approximation; excludes under/overflow).",
-        "Full-detector projected-x profiles also have a weighted linear fit: mean CDet x = intercept + slope * projected ECal x. Use slices with at least two entries in at least two distinct CDet-x bins, finite means, and positive finite errors on the mean; at least three fit bins are required. Fit/draw only between the first and last usable bin centers. Parameter uncertainties and chi2/ndf are shown on the plots. The rx selection can influence this fitted trend.",
+        "Full-detector projected-x profiles also have a weighted linear fit: mean CDet x = m * projected ECal x + b, where m is the slope and b is the intercept (m). Use slices with at least two entries in at least two distinct CDet-x bins, finite means, and positive finite errors on the mean; at least three fit bins are required. Fit/draw only between the first and last usable bin centers. Parameter uncertainties and chi2/ndf are shown on the plots. The rx selection can influence this fitted trend.",
         "CDet y is the DB channel center; x-minus-projection spectra use direct subtraction, without an extra residual offset.",
         "1D channel CDet x: one entry per accepted pulse. 1D native ECal x: one entry per saved event with an accepted pulse, not weighted by pulse multiplicity.",
         "The additional channel-CDet-x / native-ECal-x overlay scales the red ECal curve by (maximum CDet bin count)/(maximum ECal bin count), using regular bins only. The legend reports the factor; empty peaks use factor 1. Only the drawn ECal copy is scaled; the individual histograms retain their original pulse/event counts.",
@@ -2788,11 +2788,12 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
             fitLabel->SetName("pulsePositionProfileFit"); fitLabel->SetBit(kCanDelete);
             fitLabel->SetFillColor(kWhite); fitLabel->SetBorderSize(0);
             fitLabel->SetTextFont(42); fitLabel->SetTextSize(.025); fitLabel->SetTextAlign(12);
-            fitLabel->AddText("Linear profile fit: #LT x_{CDet} #GT = a + b x_{ECal,proj}");
+            fitLabel->AddText("Linear profile fit: #LT x_{CDet} #GT = m x_{ECal,proj} + b");
             profileFitReport << coordinateNames[coordinate] << ": " << fitPoints.GetN() << " usable bins\n";
             if (fitPoints.GetN() >= 3) {
               const double fitMin = fitPoints.GetPointX(0), fitMax = fitPoints.GetPointX(fitPoints.GetN()-1);
               TF1 fit(TString::Format("%s_linear",histogram->GetName()),"pol1",fitMin,fitMax);
+              fit.SetParNames("b","m"); // pol1 stores the intercept first, then the slope.
               fit.AddToGlobalList(false);
               TFitResultPtr result = fitPoints.Fit(&fit,"QRSN");
               const bool goodFit = int(result) == 0 && result.Get() && result->IsValid() && result->CovMatrixStatus() >= 2 &&
@@ -2801,10 +2802,10 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
                   std::isfinite(fit.GetParError(0)) && std::isfinite(fit.GetParError(1));
               if (goodFit) {
                 fit.SetLineColor(kMagenta+2); fit.SetLineWidth(3); fit.DrawCopy("SAME");
-                fitLabel->AddText(TString::Format("a = %.4g #pm %.2g m; b = %.4g #pm %.2g",fit.GetParameter(0),fit.GetParError(0),fit.GetParameter(1),fit.GetParError(1)));
+                fitLabel->AddText(TString::Format("m = %.4g #pm %.2g; b = %.4g #pm %.2g m",fit.GetParameter(1),fit.GetParError(1),fit.GetParameter(0),fit.GetParError(0)));
                 fitLabel->AddText(TString::Format("#chi^{2}/ndf = %.3g / %d = %.3g; %d bins",fit.GetChisquare(),fit.GetNDF(),fit.GetChisquare()/fit.GetNDF(),fitPoints.GetN()));
-                profileFitReport << "  x range [" << fitMin << ", " << fitMax << "] m; intercept = " << fit.GetParameter(0)
-                    << " +/- " << fit.GetParError(0) << " m; slope = " << fit.GetParameter(1) << " +/- " << fit.GetParError(1)
+                profileFitReport << "  x range [" << fitMin << ", " << fitMax << "] m; m (slope) = " << fit.GetParameter(1)
+                    << " +/- " << fit.GetParError(1) << "; b (intercept) = " << fit.GetParameter(0) << " +/- " << fit.GetParError(0) << " m"
                     << "; chi2 = " << fit.GetChisquare() << "; ndf = " << fit.GetNDF() << "; chi2/ndf = " << fit.GetChisquare()/fit.GetNDF() << '\n';
               } else {
                 fitLabel->AddText("Fit unavailable: fit or uncertainty estimate failed.");
