@@ -14,6 +14,9 @@
 //   plotPulseStudyBars("CDet_run6077_pulse_pixel_timing.conf", "bars_y", true);
 //   plotPulseStudyEventMaps(-1, "CDet_run6077_pulse_pixel_timing.conf", "event_maps");
 //   plotPulseStudyEventMaps(25, "CDet_run6077_pulse_pixel_timing.conf"); // Uses the config output tag.
+// Event browser: Previous / Next / Jump to event / Save PDFs; no need to recall the routine.
+// Console equivalents: nextPulseStudyEvent(), previousPulseStudyEvent(), showPulseStudyEvent(25), savePulseStudyEvent().
+// Cuts/geometry stay fixed until plotPulseStudyEventMaps is called again; main loading clears the browser.
 // Background plots, including matched rx canvases for multiple/single pulses in bar 30:
 //   plotPulseStudyBackground("CDet_run6077_pulse_pixel_timing.conf", "multiplicity", 19, 30);
 // Shares CDet_run<run>_pulse_pixel_timing.conf with the pulse-timing macro.
@@ -29,6 +32,9 @@
 
 #include <TChain.h>
 #include <TBox.h>
+#include <TButton.h>
+#include <TGClient.h>
+#include <TGInputDialog.h>
 #include <TCanvas.h>
 #include <TEnv.h>
 #include <TF1.h>
@@ -60,6 +66,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -295,6 +302,7 @@ void PulseStudyPreparePlotCuts(const char* routine, TEnv& config)
 }
 
 // A small footer outside the plotting area, shared by single and divided canvases.
+// An empty filename updates the interactive display without writing a file.
 // Existing numbered pads stay intact (offset fits revisit them after the first save).
 void PulseStudySaveCanvas(TCanvas* canvas, const TString& filename)
 {
@@ -346,7 +354,7 @@ void PulseStudySaveCanvas(TCanvas* canvas, const TString& filename)
   label->SetTextSize(0); // Fit the concise lines to the footer width.
   for (const auto& line : lines) label->AddText(line);
   canvas->Modified(); canvas->Update();
-  canvas->SaveAs(filename);
+  if (!filename.IsNull()) canvas->SaveAs(filename);
 }
 
 // Reports use the resolved loading metadata, not a reread of old loading cuts.
@@ -421,8 +429,11 @@ TString PulseStudyYCorrectionDescription(bool enabled, double delay, const char*
       : TString("Y correction OFF.");
 }
 
+void PulseStudyResetEventDisplay();
+
 void ClearPulseStudyVectors()
 {
+  PulseStudyResetEventDisplay();
   vPulseStudyDenominatorECalE.clear();
   vPulseStudyDenominatorECalTime.clear();
   vPulseStudyDenominatorECalX.clear();
@@ -2940,6 +2951,323 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
             << "  Multiplicity includes " << bar30Multiplicities.size() << " nonempty bar-30 events before secondary pulse cuts. PDF output: " << outputDirectory << '\n';
 }
 
+// Event-browser state contains only geometry, cuts and selected vector indices.
+// The pulse data stay in the original event-indexed vectors; loading again resets this.
+struct PulseStudyMapBar { double minX, maxX, lowX, highX, y; };
+struct PulseStudyEventMapPulse { size_t hit; double x, y, dt; };
+struct PulseStudyEventDisplay {
+  std::unique_ptr<TEnv> config;
+  TString configFile, directory, runLabel, geometryFile;
+  std::vector<PulseStudyMapBar> bars;
+  std::vector<Long64_t> events;
+  std::vector<TString> cuts;
+  Long64_t current = -1;
+  size_t savedEvents = 0;
+  bool correctedX = true, totCut = true, totMaxCut = false, dtCut = false;
+  double minimum = 0., maximum = 0., width = 0., yMinimum = 0., yMaximum = 0.;
+  double lemin = 0., lemax = 0., totmin = 0., totmax = 0., dtmin = 0., dtmax = 0.;
+};
+PulseStudyEventDisplay pulseStudyEventDisplay;
+
+void PulseStudyResetEventDisplay()
+{
+  delete gROOT->GetListOfCanvases()->FindObject("cPulseEventControls");
+  for (const char* name : {"cPulseEventMapL1", "cPulseEventMapL2", "cPulseEventBarHits"})
+    delete gROOT->GetListOfCanvases()->FindObject(name);
+  for (auto*& hist : hPulseEventMap) { delete hist; hist = nullptr; }
+  delete hPulseEventBarHits; hPulseEventBarHits = nullptr;
+  pulseStudyEventDisplay = PulseStudyEventDisplay{};
+}
+
+bool PulseStudyEventDisplayReady()
+{
+  if (!pulseStudyEventDisplay.config || pulseStudyEventDisplay.events.empty()) {
+    std::cerr << "[CDet event display] Start with plotPulseStudyEventMaps(eventIndex, configFile).\n";
+    return false;
+  }
+  if (vPulseID.size() != pulseStudyEventDisplay.savedEvents) {
+    std::cerr << "[CDet event display] Saved events changed; run plotPulseStudyEventMaps again.\n";
+    return false;
+  }
+  return true;
+}
+
+// Shared by the one-time aggregate scan and the selected-event renderer.
+bool PulseStudyAcceptMapPulse(size_t event, size_t hit)
+{
+  const auto& d = pulseStudyEventDisplay;
+  const double id = vPulseID[event][hit], dt = vPulseDt[event][hit];
+  const double le = vPulseLe[event][hit], tot = vPulseToT[event][hit];
+  return std::isfinite(id) && id >= 0 && id < numBars*pixelsPerBar && std::floor(id) == id && std::isfinite(dt) &&
+      std::isfinite(le) && le >= d.lemin && le <= d.lemax && std::isfinite(tot) && tot > 0 &&
+      (!d.totCut || (tot >= d.totmin && (!d.totMaxCut || tot <= d.totmax)));
+}
+
+TH2Poly* PulseStudyMakeMap(int layer, bool single)
+{
+  const auto& d = pulseStudyEventDisplay;
+  const bool marker = single && std::isfinite(vECalX[d.current]) && std::isfinite(vECalY[d.current]);
+  const double eventXMin = marker ? std::min(d.minimum,vECalX[d.current]-.05) : d.minimum;
+  const double eventXMax = marker ? std::max(d.maximum,vECalX[d.current]+.05) : d.maximum;
+  const double eventYMin = marker ? std::min(d.yMinimum,vECalY[d.current]-.05) : d.yMinimum;
+  const double eventYMax = marker ? std::max(d.yMaximum,vECalY[d.current]+.05) : d.yMaximum;
+  const char* xLabel = d.correctedX ? "Aligned CDet x (m)" : "Channel CDet x (m)";
+  const TString title = single
+      ? TString::Format("%s, saved event %lld: L%d coincident pulses;CDet y, DB bar center (m);%s;Pulses",d.runLabel.Data(),d.current,layer+1,xLabel)
+      : TString::Format("%s: L%d pulse occupancy;CDet y, DB bar center (m);%s;Pulses",d.runLabel.Data(),layer+1,xLabel);
+  auto* hist = new TH2Poly(TString::Format(single ? "hPulseEventMapL%d" : "hPulseDetectorMapL%d",layer+1),
+      title,eventYMin,eventYMax,eventXMin,eventXMax);
+  hist->SetDirectory(nullptr);
+  const int nCDetXBins = int(std::ceil((d.maximum-d.minimum)/d.width));
+  const double xStep = (d.maximum-d.minimum)/nCDetXBins;
+  for (int bar = layer*84; bar < (layer+1)*84; ++bar) {
+    const auto& b = d.bars[bar];
+    const double low = std::max(d.minimum,b.lowX), high = std::min(d.maximum,b.highX);
+    if (low >= high) continue;
+    const int first = std::max(0,int(std::floor((low-d.minimum)/xStep)));
+    const int last = std::min(nCDetXBins-1,int(std::ceil((high-d.minimum)/xStep))-1);
+    for (int ix = first; ix <= last; ++ix) {
+      const double x1 = std::max(low,d.minimum+ix*xStep), x2 = std::min(high,d.minimum+(ix+1)*xStep);
+      if (x1 >= x2) continue;
+      hist->AddBin(b.y-.25,x1,b.y+.25,x2);
+    }
+  }
+  return hist;
+}
+
+bool PulseStudyWriteEventReport()
+{
+  auto& d = pulseStudyEventDisplay;
+  const Long64_t eventIndex = d.current;
+  const double eventECalX = vECalX[eventIndex], eventECalY = vECalY[eventIndex];
+  const bool finiteEventECalPosition = std::isfinite(eventECalX) && std::isfinite(eventECalY);
+  return PulseStudyWriteCutReport(d.directory + TString::Format("/plotPulseStudyEventMaps_event%lld_cuts.txt", eventIndex), "plotPulseStudyEventMaps", d.configFile, *d.config, d.cuts, {
+      TString::Format("Saved-vector index %lld (NOT replay event number); selected using ECal cuts only, without requiring bar 30 or any coincident CDet pulse.", eventIndex),
+      TString::Format("ECal energy %.12g GeV; ADC time %.12g ns", vECalE[eventIndex], vECalAdcTime[eventIndex]),
+      finiteEventECalPosition ? TString::Format("Single-event magenta star: native ECal x = %.12g m, y = %.12g m (earm.ecal.x/y; not projected). Display axes expand with 5 cm padding if needed to show the marker; CDet bins and cuts are unchanged.", eventECalX, eventECalY)
+          : TString("Native ECal position unavailable (non-finite x/y); single-event maps show no ECal marker."),
+      TString::Format("Horizontal CDet y = DB bar center (not reconstructed hit position along bar); vertical CDet x = %s.", d.correctedX ? "pulse.x_corr" : "pulse.x"),
+      TString::Format("Map display: CDet x [%.12g,%.12g] m, requested bin width %.12g m; CDet y [%.12g,%.12g] m. Polygon cells span each bar DB y center +/- 0.25 m; physical gaps are unfilled.", d.minimum, d.maximum, d.width, d.yMinimum, d.yMaximum),
+      "Geometry DB: " + d.geometryFile,
+      "Dashed guides lie at each bar midpoint in x (midpoint of its outer valid pixel centers), extending only over that bar y center +/- 0.25 m. Aligned-x mode also aligns the geometry guides.",
+      "One count per accepted pulse, not unique pixel. Bar counts include every bar, including zero-hit bars; coordinates do not affect counts.",
+      "Single-event layer maps label every displayed pulse with its stored ecal_residual dt (ns), before y correction. Labels sharing a location are separated vertically and connected to their pulse positions; dense events use taller canvases. Pulses outside mapped geometry have no location label but still contribute to bar counts.",
+      "Both layers are displayed separately. Position maps require finite coordinates; overflow remains outside displayed axes. Counts use no display-bound cut."
+  });
+}
+
+void PulseStudyDrawMap(int layer, bool single, const std::vector<PulseStudyEventMapPulse>* eventMapPulses, bool save)
+{
+  const auto& d = pulseStudyEventDisplay;
+  const Long64_t eventIndex = d.current;
+  const double eventECalX = vECalX[eventIndex], eventECalY = vECalY[eventIndex];
+  const bool finiteEventECalPosition = std::isfinite(eventECalX) && std::isfinite(eventECalY);
+  TH2Poly** histograms = single ? hPulseEventMap : hPulseDetectorMap;
+  const double colorMax = std::max(1., std::max(histograms[0]->GetMaximum(), histograms[1]->GetMaximum()));
+  const double eventXMin = histograms[layer]->GetYaxis()->GetXmin(), eventXMax = histograms[layer]->GetYaxis()->GetXmax();
+  const double eventYMin = histograms[layer]->GetXaxis()->GetXmin(), eventYMax = histograms[layer]->GetXaxis()->GetXmax();
+  TH2Poly* hist = histograms[layer];
+  const size_t negativeY = std::count_if(eventMapPulses[layer].begin(),eventMapPulses[layer].end(),[](const PulseStudyEventMapPulse& p){return p.y < 0.;});
+  const size_t maxSidePulses = std::max(negativeY,eventMapPulses[layer].size()-negativeY);
+  // Final event-map frame height is 58% after the 15% cut footer is added.
+  const int canvasHeight = single ? std::max(742,int(std::ceil((maxSidePulses+1)*20./.58))) : 742;
+  const TString name = TString::Format(single ? "cPulseEventMapL%d" : "cPulseDetectorMapL%d", layer+1);
+  auto* canvas = dynamic_cast<TCanvas*>(gROOT->GetListOfCanvases()->FindObject(name));
+  if (!canvas) canvas = new TCanvas(name, hist->GetTitle(), 1200, canvasHeight);
+  else canvas->Clear();
+  canvas->cd(); canvas->SetTitle(hist->GetTitle()); canvas->SetBottomMargin(.10);
+  canvas->SetCanvasSize(1200, canvasHeight); canvas->SetLeftMargin(.12); canvas->SetRightMargin(.15); canvas->SetTopMargin(single ? .17 : .10);
+  hist->SetStats(false); hist->SetMinimum(0); hist->SetMaximum(colorMax); hist->Draw("COLZ0"); // Leave empty geometry cells white.
+  for (int bar = layer*84; bar < (layer+1)*84; ++bar) {
+    const auto& b = d.bars[bar];
+    const double x = .5*(b.minX+b.maxX);
+    if (x < d.minimum || x > d.maximum) continue;
+    TLine* guide = new TLine(b.y-.25,x,b.y+.25,x);
+    guide->SetUniqueID(bar+1); guide->SetBit(kCanDelete);
+    guide->SetLineStyle(2); guide->SetLineColor(kGray+2); guide->SetLineWidth(1); guide->Draw();
+  }
+  if (single) {
+    // Outline occupied bins so individual event hits remain visible at detector scale.
+    TGraph* locations = new TGraph();
+    locations->SetName(TString::Format("gPulseEventLocationsL%d", layer+1));
+    locations->SetBit(kCanDelete); locations->SetMarkerStyle(24);
+    locations->SetMarkerSize(.9); locations->SetMarkerColor(kBlack);
+    for (auto* object : *hist->GetBins()) {
+      auto* bin = static_cast<TH2PolyBin*>(object);
+      if (hist->GetBinContent(bin->GetBinNumber()) > 0)
+        locations->SetPoint(locations->GetN(), .5*(bin->GetXMin()+bin->GetXMax()), .5*(bin->GetYMin()+bin->GetYMax()));
+    }
+    if (locations->GetN()) locations->Draw("P SAME");
+    else delete locations;
+    // Separate nearby dt labels on each detector side. Keep one label per
+    // pulse, including multiple pulses in the same pixel or histogram bin.
+    const double spacing = 20.*(eventXMax-eventXMin)/(.58*canvasHeight);
+    const double halfHeight = 8.*(eventXMax-eventXMin)/(.58*canvasHeight);
+    const double boxWidth = 80.*(eventYMax-eventYMin)/(.73*1200.);
+    for (int side = 0; side < 2; ++side) {
+      std::vector<PulseStudyEventMapPulse> pulses;
+      for (const auto& pulse : eventMapPulses[layer]) if ((pulse.y >= 0.) == bool(side)) pulses.push_back(pulse);
+      if (pulses.empty()) continue;
+      std::stable_sort(pulses.begin(),pulses.end(),[](const PulseStudyEventMapPulse& a,const PulseStudyEventMapPulse& b){return a.x < b.x;});
+      const double low = eventXMin+.5*spacing, high = eventXMax-.5*spacing;
+      std::vector<double> labelX(pulses.size());
+      for (size_t i = 0; i < pulses.size(); ++i) {
+        labelX[i] = std::max(low,std::min(high,pulses[i].x));
+        if (i) labelX[i] = std::max(labelX[i],labelX[i-1]+spacing);
+      }
+      labelX.back() = std::min(labelX.back(),high);
+      for (size_t i = pulses.size()-1; i > 0; --i) labelX[i-1] = std::min(labelX[i-1],labelX[i]-spacing);
+      for (size_t i = 0; i < pulses.size(); ++i) {
+        const auto& pulse = pulses[i];
+        const double gap = .025*(eventYMax-eventYMin);
+        const double left = std::max(eventYMin,std::min(eventYMax-boxWidth,side ? pulse.y-gap-boxWidth : pulse.y+gap));
+        TLine* connector = new TLine(pulse.y,pulse.x,side ? left+boxWidth : left,labelX[i]);
+        connector->SetBit(kCanDelete); connector->SetLineColor(kGray+2); connector->Draw();
+        TBox* background = new TBox(left,labelX[i]-halfHeight,left+boxWidth,labelX[i]+halfHeight);
+        background->SetBit(kCanDelete); background->SetFillColor(kWhite); background->SetLineColor(kWhite); background->Draw();
+        TLatex* label = new TLatex(left+.5*boxWidth,labelX[i],TString::Format("%.1f ns",pulse.dt));
+        label->SetName(TString::Format("pulseEventDtL%dHit%zu",layer+1,pulse.hit)); label->SetBit(kCanDelete);
+        label->SetTextFont(43); label->SetTextSize(13); label->SetTextAlign(22); label->Draw();
+      }
+    }
+    TLegend* ecalLegend = new TLegend(.12,.845,.85,.90);
+    ecalLegend->SetName("pulseEventECalLegend"); ecalLegend->SetBit(kCanDelete);
+    ecalLegend->SetBorderSize(0); ecalLegend->SetFillColor(kWhite); ecalLegend->SetTextSize(.027);
+    if (finiteEventECalPosition) {
+      TGraph* ecalPosition = new TGraph(1);
+      ecalPosition->SetName(TString::Format("gPulseEventECalPositionL%d", layer+1));
+      ecalPosition->SetBit(kCanDelete); ecalPosition->SetPoint(0,eventECalY,eventECalX);
+      ecalPosition->SetMarkerStyle(29); ecalPosition->SetMarkerSize(2.2); ecalPosition->SetMarkerColor(kMagenta+2);
+      ecalPosition->Draw("P SAME");
+      ecalLegend->AddEntry(ecalPosition,TString::Format("Native ECal (unprojected): x = %.3f m, y = %.3f m",eventECalX,eventECalY),"p");
+    } else ecalLegend->AddEntry((TObject*)nullptr,"Native ECal position unavailable (non-finite x/y)","");
+    ecalLegend->Draw();
+  }
+  PulseStudySaveCanvas(canvas, save ? d.directory + (single ? TString::Format("/event%lld_layer%d_xy.pdf", eventIndex, layer+1) : TString::Format("/detector_layer%d_xy.pdf", layer+1)) : TString(""));
+}
+
+void PulseStudyEventControls()
+{
+  if (gROOT->IsBatch() || !PulseStudyEventDisplayReady()) return;
+  const auto& d = pulseStudyEventDisplay;
+  auto* controls = dynamic_cast<TCanvas*>(gROOT->GetListOfCanvases()->FindObject("cPulseEventControls"));
+  if (!controls) {
+    controls = new TCanvas("cPulseEventControls", "CDet event browser", 680, 150);
+    controls->SetCanvasSize(680,150);
+    const char* labels[] = {"Previous", "Next", "Jump to event", "Save PDFs"};
+    const char* actions[] = {"previousPulseStudyEvent()", "nextPulseStudyEvent()", "jumpPulseStudyEvent()", "savePulseStudyEvent()"};
+    for (int i = 0; i < 4; ++i) {
+      controls->cd();
+      auto* button = new TButton(labels[i],actions[i],.02+.245*i,.08,.245+.245*i,.52);
+      button->SetBit(kCanDelete); button->SetTextSize(.26); button->SetFillColor(kWhite); button->Draw();
+    }
+    controls->cd();
+    auto* status = new TLatex(.5,.76,"");
+    status->SetName("pulseEventStatus"); status->SetBit(kCanDelete); status->SetNDC();
+    status->SetTextAlign(22); status->SetTextSize(.14); status->Draw();
+  }
+  auto* status = static_cast<TLatex*>(controls->GetListOfPrimitives()->FindObject("pulseEventStatus"));
+  const size_t ordinal = std::lower_bound(d.events.begin(),d.events.end(),d.current)-d.events.begin()+1;
+  status->SetTitle(TString::Format("Saved event %lld   (%zu / %zu ECal-selected events)",d.current,ordinal,d.events.size()));
+  controls->SetTitle(TString::Format("%s: saved event %lld",d.runLabel.Data(),d.current));
+  controls->Modified(); controls->Update();
+}
+
+// Redraw only this saved event. Navigation never refills aggregate maps or rereads files.
+void showPulseStudyEvent(Long64_t eventIndex, bool save = false)
+{
+  if (!PulseStudyEventDisplayReady()) return;
+  auto& d = pulseStudyEventDisplay;
+  if (!std::binary_search(d.events.begin(),d.events.end(),eventIndex)) {
+    std::cerr << "[CDet event display] Index " << eventIndex << " is outside the saved sample or fails the ECal cuts.\n";
+    return;
+  }
+  d.current = eventIndex;
+  PulseStudyPreparePlotCuts("plotPulseStudyEventMaps",*d.config);
+  if (save && !PulseStudyWriteEventReport()) return;
+  // Clear pads before replacing their histograms. Resolve canvases by name because
+  // a user may have closed a window since the preceding event.
+  for (int layer = 0; layer < 2; ++layer) {
+    if (auto* canvas = dynamic_cast<TCanvas*>(gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseEventMapL%d",layer+1)))) canvas->Clear();
+    delete hPulseEventMap[layer]; hPulseEventMap[layer] = PulseStudyMakeMap(layer,true);
+  }
+  if (auto* canvas = dynamic_cast<TCanvas*>(gROOT->GetListOfCanvases()->FindObject("cPulseEventBarHits"))) canvas->Clear();
+  delete hPulseEventBarHits;
+  hPulseEventBarHits = new TH1D("hPulseEventBarHits",TString::Format("%s, saved event %lld: coincident pulses;CDet bar number;Pulses in event",d.runLabel.Data(),eventIndex),numBars,-.5,numBars-.5);
+  hPulseEventBarHits->SetDirectory(nullptr);
+  std::vector<PulseStudyEventMapPulse> eventMapPulses[2];
+  const auto& positions = d.correctedX ? vPulseXCorr : vPulseX;
+  for (size_t hit = 0; hit < vPulseID[eventIndex].size(); ++hit) {
+    if (!PulseStudyAcceptMapPulse(eventIndex,hit)) continue;
+    const double dt = vPulseDt[eventIndex][hit];
+    if (dt < d.dtmin || dt > d.dtmax) continue;
+    const int id = int(vPulseID[eventIndex][hit]), layer = id/1344;
+    const double x = positions[eventIndex][hit], y = vPulseY[eventIndex][hit];
+    hPulseEventBarHits->Fill(id/pixelsPerBar);
+    if (std::isfinite(x) && std::isfinite(y)) {
+      const int bin = hPulseEventMap[layer]->Fill(y,x);
+      if (bin > 0) eventMapPulses[layer].push_back({hit,x,y,dt});
+    }
+  }
+  for (int layer = 0; layer < 2; ++layer) PulseStudyDrawMap(layer,true,eventMapPulses,save);
+  auto* counts = dynamic_cast<TCanvas*>(gROOT->GetListOfCanvases()->FindObject("cPulseEventBarHits"));
+  if (!counts) counts = new TCanvas("cPulseEventBarHits", hPulseEventBarHits->GetTitle(), 1200, 742);
+  else counts->Clear();
+  counts->cd(); counts->SetTitle(hPulseEventBarHits->GetTitle()); counts->SetBottomMargin(.10);
+  counts->SetCanvasSize(1200, 742); counts->SetLeftMargin(.10); counts->SetTopMargin(.10);
+  hPulseEventBarHits->SetStats(false); hPulseEventBarHits->SetMinimum(0);
+  hPulseEventBarHits->SetMaximum(std::max(1., 1.2*hPulseEventBarHits->GetMaximum()));
+  hPulseEventBarHits->SetLineColor(kBlack); hPulseEventBarHits->SetLineWidth(2); hPulseEventBarHits->Draw("HIST");
+  TLine* layerBoundary = new TLine(83.5, 0., 83.5, hPulseEventBarHits->GetMaximum());
+  layerBoundary->SetLineStyle(2); layerBoundary->SetBit(kCanDelete); layerBoundary->Draw();
+  TLatex label; label.SetNDC(); label.SetTextSize(.028);
+  label.DrawLatex(.25, .84, "Layer 1 (0-83)"); label.DrawLatex(.65, .84, "Layer 2 (84-167)");
+  PulseStudySaveCanvas(counts, save ? d.directory + TString::Format("/event%lld_hits_vs_bar.pdf", eventIndex) : TString(""));
+
+  PulseStudyEventControls();
+  std::cout << "[CDet event display] Saved event " << eventIndex << ": " << hPulseEventBarHits->GetEntries()
+            << " coincident pulses" << (save ? "; PDFs and cuts saved to " : ".") << (save ? d.directory : TString("")) << '\n';
+}
+
+void nextPulseStudyEvent()
+{
+  if (!PulseStudyEventDisplayReady()) return;
+  const auto& d = pulseStudyEventDisplay;
+  const auto next = std::upper_bound(d.events.begin(),d.events.end(),d.current);
+  if (next == d.events.end()) { std::cout << "[CDet event display] Already at the last ECal-selected event.\n"; return; }
+  showPulseStudyEvent(*next);
+}
+
+void previousPulseStudyEvent()
+{
+  if (!PulseStudyEventDisplayReady()) return;
+  const auto& d = pulseStudyEventDisplay;
+  const auto current = std::lower_bound(d.events.begin(),d.events.end(),d.current);
+  if (current == d.events.begin()) { std::cout << "[CDet event display] Already at the first ECal-selected event.\n"; return; }
+  showPulseStudyEvent(*(current-1));
+}
+
+void jumpPulseStudyEvent()
+{
+  if (!PulseStudyEventDisplayReady()) return;
+  if (gROOT->IsBatch()) { std::cout << "[CDet event display] In batch mode use showPulseStudyEvent(index).\n"; return; }
+  char answer[256] = {};
+  new TGInputDialog(gClient->GetRoot(),gClient->GetRoot(),"Zero-based saved-event index (not replay event number):",
+      TString::Format("%lld",pulseStudyEventDisplay.current),answer);
+  if (!answer[0]) return; // Cancel or empty entry.
+  std::istringstream input(answer);
+  Long64_t eventIndex; std::string extra;
+  if (!(input >> eventIndex) || (input >> extra)) {
+    std::cerr << "[CDet event display] Enter one integer saved-event index.\n"; return;
+  }
+  showPulseStudyEvent(eventIndex);
+}
+
+void savePulseStudyEvent()
+{
+  if (PulseStudyEventDisplayReady()) showPulseStudyEvent(pulseStudyEventDisplay.current,true);
+}
+
 // Detector occupancy and one ECal-selected saved event. No secondary rx/ellipse cut.
 // eventIndex is the saved-vector index, NOT the replay event number; -1 chooses the first.
 // Single-event maps/counts ALWAYS require the configured position dt coincidence window.
@@ -2947,7 +3275,8 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
                             const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
                             const char* outputTag = nullptr)
 {
-  TEnv config;
+  std::unique_ptr<TEnv> configSnapshot(new TEnv);
+  TEnv& config = *configSnapshot;
   if (!configFile || !configFile[0] || config.ReadFile(configFile, kEnvLocal) != 0 || config.GetValue("config.version", 0) != 1) {
     std::cerr << "[CDet event maps] Cannot read configuration with config.version: 1.\n"; return;
   }
@@ -3123,9 +3452,6 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
   if (eventIndex < 0 || !goodECal(size_t(eventIndex))) {
     std::cerr << "[CDet event maps] No ECal-selected event at the requested index (or in the sample).\n"; return;
   }
-  // Use the pulse-event index, not the independent all-ECal denominator index.
-  const double eventECalX = vECalX[eventIndex], eventECalY = vECalY[eventIndex];
-  const bool finiteEventECalPosition = std::isfinite(eventECalX) && std::isfinite(eventECalY);
   // Full DB geometry also supplies bars with no saved hits. Staggered y centers
   // require polygon cells: every cell spans its own bar center +/- 25 cm.
   TString geometryFile = config.GetValue("pulse_study.map_database_file", "../../DB/db_earm.cdet.dat");
@@ -3163,11 +3489,10 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
       std::cerr << "[CDet event maps] Missing/ambiguous geometry DB key: " << item.first << '\n'; return;
     }
   }
-  struct MapBar { double minX, maxX, lowX, highX, y; };
-  std::vector<MapBar> mapBars(numBars);
+  std::vector<PulseStudyMapBar> mapBars(numBars);
   double yMinimum = std::numeric_limits<double>::infinity(), yMaximum = -yMinimum;
   for (int bar = 0; bar < numBars; ++bar) {
-    MapBar& b = mapBars[bar];
+    PulseStudyMapBar& b = mapBars[bar];
     b.minX = std::numeric_limits<double>::infinity(); b.maxX = -b.minX; b.y = NAN;
     const int layer = bar / 84;
     const double scale = correctedX ? db[layer ? "selection.x_scale_l2" : "selection.x_scale_l1"][0] : 1.;
@@ -3197,7 +3522,7 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
     for (int bar = side*42; bar < (side+1)*42; ++bar) order.push_back(bar);
     std::sort(order.begin(),order.end(),[&](int a,int b){return mapBars[a].minX < mapBars[b].minX;});
     for (size_t i = 1; i < order.size(); ++i) {
-      MapBar& low = mapBars[order[i-1]]; MapBar& high = mapBars[order[i]];
+      PulseStudyMapBar& low = mapBars[order[i-1]]; PulseStudyMapBar& high = mapBars[order[i]];
       const double boundary = .5*(low.maxX+high.minX);
       low.highX = boundary; high.lowX = boundary;
     }
@@ -3211,170 +3536,37 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
       dtCut ? TString::Format("Aggregate maps: %.12g <= stored dt <= %.12g ns", dtmin, dtmax) : TString("Aggregate maps: finite dt, no secondary dt window."),
       TString::Format("Single-event maps AND bar counts ALWAYS require %.12g <= stored dt <= %.12g ns, before y correction.", dtmin, dtmax)
   };
-  if (!PulseStudyWriteCutReport(directory + TString::Format("/plotPulseStudyEventMaps_event%lld_cuts.txt", eventIndex), "plotPulseStudyEventMaps", configFile, config, cuts, {
-      TString::Format("Saved-vector index %lld (NOT replay event number); selected using ECal cuts only, without requiring bar 30 or any coincident CDet pulse.", eventIndex),
-      TString::Format("ECal energy %.12g GeV; ADC time %.12g ns", vECalE[eventIndex], vECalAdcTime[eventIndex]),
-      finiteEventECalPosition ? TString::Format("Single-event magenta star: native ECal x = %.12g m, y = %.12g m (earm.ecal.x/y; not projected). Display axes expand with 5 cm padding if needed to show the marker; CDet bins and cuts are unchanged.", eventECalX, eventECalY)
-          : TString("Native ECal position unavailable (non-finite x/y); single-event maps show no ECal marker."),
-      TString::Format("Horizontal CDet y = DB bar center (not reconstructed hit position along bar); vertical CDet x = %s.", correctedX ? "pulse.x_corr" : "pulse.x"),
-      TString::Format("Map display: CDet x [%.12g,%.12g] m, requested bin width %.12g m; CDet y [%.12g,%.12g] m. Polygon cells span each bar DB y center +/- 0.25 m; physical gaps are unfilled.", minimum, maximum, width, yMinimum, yMaximum),
-      "Geometry DB: " + geometryFile,
-      "Dashed guides lie at each bar midpoint in x (midpoint of its outer valid pixel centers), extending only over that bar y center +/- 0.25 m. Aligned-x mode also aligns the geometry guides.",
-      "One count per accepted pulse, not unique pixel. Bar counts include every bar, including zero-hit bars; coordinates do not affect counts.",
-      "Single-event layer maps label every displayed pulse with its stored ecal_residual dt (ns), before y correction. Labels sharing a location are separated vertically and connected to their pulse positions; dense events use taller canvases. Pulses outside mapped geometry have no location label but still contribute to bar counts.",
-      "Both layers are displayed separately. Position maps require finite coordinates; overflow remains outside displayed axes. Counts use no display-bound cut."
-  })) return;
 
+  PulseStudyResetEventDisplay();
+  auto& d = pulseStudyEventDisplay;
+  d.config = std::move(configSnapshot); d.configFile = configFile;
+  d.directory = directory; d.runLabel = runLabel; d.geometryFile = geometryFile;
+  d.bars = std::move(mapBars); d.cuts = std::move(cuts);
+  d.current = eventIndex; d.savedEvents = nEvents;
+  d.correctedX = correctedX; d.totCut = totCut; d.totMaxCut = totMaxCut; d.dtCut = dtCut;
+  d.minimum = minimum; d.maximum = maximum; d.width = width; d.yMinimum = yMinimum; d.yMaximum = yMaximum;
+  d.lemin = lemin; d.lemax = lemax; d.totmin = totmin; d.totmax = totmax; d.dtmin = dtmin; d.dtmax = dtmax;
+  PulseStudyPreparePlotCuts("plotPulseStudyEventMaps",config);
   for (int layer = 0; layer < 2; ++layer) {
-    delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseDetectorMapL%d", layer+1));
-    delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseEventMapL%d", layer+1));
-    delete hPulseDetectorMap[layer]; delete hPulseEventMap[layer];
+    delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseDetectorMapL%d",layer+1));
+    delete hPulseDetectorMap[layer]; hPulseDetectorMap[layer] = PulseStudyMakeMap(layer,false);
   }
-  delete gROOT->GetListOfCanvases()->FindObject("cPulseEventBarHits"); delete hPulseEventBarHits;
-  const int nCDetXBins = int(std::ceil((maximum-minimum)/width));
-  const double xStep = (maximum-minimum)/nCDetXBins;
-  const double eventXMin = finiteEventECalPosition ? std::min(minimum,eventECalX-.05) : minimum;
-  const double eventXMax = finiteEventECalPosition ? std::max(maximum,eventECalX+.05) : maximum;
-  const double eventYMin = finiteEventECalPosition ? std::min(yMinimum,eventECalY-.05) : yMinimum;
-  const double eventYMax = finiteEventECalPosition ? std::max(yMaximum,eventECalY+.05) : yMaximum;
-  const char* xLabel = correctedX ? "Aligned CDet x (m)" : "Channel CDet x (m)";
-  for (int layer = 0; layer < 2; ++layer) {
-    hPulseDetectorMap[layer] = new TH2Poly(TString::Format("hPulseDetectorMapL%d", layer+1),
-        TString::Format("%s: L%d pulse occupancy;CDet y, DB bar center (m);%s;Pulses", runLabel.Data(), layer+1, xLabel), yMinimum, yMaximum, minimum, maximum);
-    hPulseEventMap[layer] = new TH2Poly(TString::Format("hPulseEventMapL%d", layer+1),
-        TString::Format("%s, saved event %lld: L%d coincident pulses;CDet y, DB bar center (m);%s;Pulses", runLabel.Data(), eventIndex, layer+1, xLabel), eventYMin, eventYMax, eventXMin, eventXMax);
-    hPulseDetectorMap[layer]->SetDirectory(nullptr); hPulseEventMap[layer]->SetDirectory(nullptr);
-    for (int bar = layer*84; bar < (layer+1)*84; ++bar) {
-      const auto& b = mapBars[bar];
-      const double low = std::max(minimum,b.lowX), high = std::min(maximum,b.highX);
-      if (low >= high) continue;
-      const int first = std::max(0,int(std::floor((low-minimum)/xStep)));
-      const int last = std::min(nCDetXBins-1,int(std::ceil((high-minimum)/xStep))-1);
-      for (int ix = first; ix <= last; ++ix) {
-        const double x1 = std::max(low,minimum+ix*xStep), x2 = std::min(high,minimum+(ix+1)*xStep);
-        if (x1 >= x2) continue;
-        hPulseDetectorMap[layer]->AddBin(b.y-.25,x1,b.y+.25,x2);
-        hPulseEventMap[layer]->AddBin(b.y-.25,x1,b.y+.25,x2);
-      }
-    }
-  }
-  hPulseEventBarHits = new TH1D("hPulseEventBarHits", TString::Format("%s, saved event %lld: coincident pulses;CDet bar number;Pulses in event", runLabel.Data(), eventIndex), numBars, -.5, numBars-.5);
-  hPulseEventBarHits->SetDirectory(nullptr);
-  struct EventMapPulse { size_t hit; double x, y, dt; };
-  std::vector<EventMapPulse> eventMapPulses[2];
   for (size_t event = 0; event < nEvents; ++event) {
     if (!goodECal(event)) continue;
+    d.events.push_back(event); // Keep empty-coincidence events; ECal alone selects the event.
     for (size_t hit = 0; hit < vPulseID[event].size(); ++hit) {
-      const double id = vPulseID[event][hit], dt = vPulseDt[event][hit];
-      const double le = vPulseLe[event][hit], tot = vPulseToT[event][hit];
-      if (!std::isfinite(id) || id < 0 || id >= numBars*pixelsPerBar || std::floor(id) != id || !std::isfinite(dt) ||
-          !std::isfinite(le) || le < lemin || le > lemax || !std::isfinite(tot) || tot <= 0 ||
-          (totCut && (tot < totmin || (totMaxCut && tot > totmax)))) continue;
-      const int layer = int(id)/1344, bar = int(id)/pixelsPerBar;
-      const bool coincidence = dt >= dtmin && dt <= dtmax;
+      if (!PulseStudyAcceptMapPulse(event,hit)) continue;
+      const double dt = vPulseDt[event][hit];
+      if (dtCut && (dt < dtmin || dt > dtmax)) continue;
       const double x = positions[event][hit], y = vPulseY[event][hit];
-      if (std::isfinite(x) && std::isfinite(y)) {
-        if (!dtCut || coincidence) hPulseDetectorMap[layer]->Fill(y, x);
-        if (Long64_t(event) == eventIndex && coincidence) {
-          const int bin = hPulseEventMap[layer]->Fill(y, x);
-          if (bin > 0) eventMapPulses[layer].push_back({hit,x,y,dt});
-        }
-      }
-      if (Long64_t(event) == eventIndex && coincidence) hPulseEventBarHits->Fill(bar);
+      if (std::isfinite(x) && std::isfinite(y)) hPulseDetectorMap[int(vPulseID[event][hit])/1344]->Fill(y,x);
     }
   }
-  for (int single = 0; single < 2; ++single) {
-    TH2Poly** histograms = single ? hPulseEventMap : hPulseDetectorMap;
-    const double colorMax = std::max(1., std::max(histograms[0]->GetMaximum(), histograms[1]->GetMaximum()));
-    for (int layer = 0; layer < 2; ++layer) {
-      TH2Poly* hist = histograms[layer];
-      const size_t negativeY = std::count_if(eventMapPulses[layer].begin(),eventMapPulses[layer].end(),[](const EventMapPulse& p){return p.y < 0.;});
-      const size_t maxSidePulses = std::max(negativeY,eventMapPulses[layer].size()-negativeY);
-      // Final event-map frame height is 58% after the 15% cut footer is added.
-      const int canvasHeight = single ? std::max(742,int(std::ceil((maxSidePulses+1)*20./.58))) : 742;
-      TCanvas* canvas = new TCanvas(TString::Format(single ? "cPulseEventMapL%d" : "cPulseDetectorMapL%d", layer+1), hist->GetTitle(), 1200, canvasHeight);
-      canvas->SetCanvasSize(1200, canvasHeight); canvas->SetLeftMargin(.12); canvas->SetRightMargin(.15); canvas->SetTopMargin(single ? .17 : .10);
-      hist->SetStats(false); hist->SetMinimum(0); hist->SetMaximum(colorMax); hist->Draw("COLZ0"); // Leave empty geometry cells white.
-      for (int bar = layer*84; bar < (layer+1)*84; ++bar) {
-        const auto& b = mapBars[bar];
-        const double x = .5*(b.minX+b.maxX);
-        if (x < minimum || x > maximum) continue;
-        TLine* guide = new TLine(b.y-.25,x,b.y+.25,x);
-        guide->SetUniqueID(bar+1); guide->SetBit(kCanDelete);
-        guide->SetLineStyle(2); guide->SetLineColor(kGray+2); guide->SetLineWidth(1); guide->Draw();
-      }
-      if (single) {
-        // Outline occupied bins so individual event hits remain visible at detector scale.
-        TGraph* locations = new TGraph();
-        locations->SetName(TString::Format("gPulseEventLocationsL%d", layer+1));
-        locations->SetBit(kCanDelete); locations->SetMarkerStyle(24);
-        locations->SetMarkerSize(.9); locations->SetMarkerColor(kBlack);
-        for (auto* object : *hist->GetBins()) {
-          auto* bin = static_cast<TH2PolyBin*>(object);
-          if (hist->GetBinContent(bin->GetBinNumber()) > 0)
-            locations->SetPoint(locations->GetN(), .5*(bin->GetXMin()+bin->GetXMax()), .5*(bin->GetYMin()+bin->GetYMax()));
-        }
-        if (locations->GetN()) locations->Draw("P SAME");
-        else delete locations;
-        // Separate nearby dt labels on each detector side. Keep one label per
-        // pulse, including multiple pulses in the same pixel or histogram bin.
-        const double spacing = 20.*(eventXMax-eventXMin)/(.58*canvasHeight);
-        const double halfHeight = 8.*(eventXMax-eventXMin)/(.58*canvasHeight);
-        const double boxWidth = 80.*(eventYMax-eventYMin)/(.73*1200.);
-        for (int side = 0; side < 2; ++side) {
-          std::vector<EventMapPulse> pulses;
-          for (const auto& pulse : eventMapPulses[layer]) if ((pulse.y >= 0.) == bool(side)) pulses.push_back(pulse);
-          if (pulses.empty()) continue;
-          std::stable_sort(pulses.begin(),pulses.end(),[](const EventMapPulse& a,const EventMapPulse& b){return a.x < b.x;});
-          const double low = eventXMin+.5*spacing, high = eventXMax-.5*spacing;
-          std::vector<double> labelX(pulses.size());
-          for (size_t i = 0; i < pulses.size(); ++i) {
-            labelX[i] = std::max(low,std::min(high,pulses[i].x));
-            if (i) labelX[i] = std::max(labelX[i],labelX[i-1]+spacing);
-          }
-          labelX.back() = std::min(labelX.back(),high);
-          for (size_t i = pulses.size()-1; i > 0; --i) labelX[i-1] = std::min(labelX[i-1],labelX[i]-spacing);
-          for (size_t i = 0; i < pulses.size(); ++i) {
-            const auto& pulse = pulses[i];
-            const double gap = .025*(eventYMax-eventYMin);
-            const double left = std::max(eventYMin,std::min(eventYMax-boxWidth,side ? pulse.y-gap-boxWidth : pulse.y+gap));
-            TLine* connector = new TLine(pulse.y,pulse.x,side ? left+boxWidth : left,labelX[i]);
-            connector->SetBit(kCanDelete); connector->SetLineColor(kGray+2); connector->Draw();
-            TBox* background = new TBox(left,labelX[i]-halfHeight,left+boxWidth,labelX[i]+halfHeight);
-            background->SetBit(kCanDelete); background->SetFillColor(kWhite); background->SetLineColor(kWhite); background->Draw();
-            TLatex* label = new TLatex(left+.5*boxWidth,labelX[i],TString::Format("%.1f ns",pulse.dt));
-            label->SetName(TString::Format("pulseEventDtL%dHit%zu",layer+1,pulse.hit)); label->SetBit(kCanDelete);
-            label->SetTextFont(43); label->SetTextSize(13); label->SetTextAlign(22); label->Draw();
-          }
-        }
-        TLegend* ecalLegend = new TLegend(.12,.845,.85,.90);
-        ecalLegend->SetName("pulseEventECalLegend"); ecalLegend->SetBit(kCanDelete);
-        ecalLegend->SetBorderSize(0); ecalLegend->SetFillColor(kWhite); ecalLegend->SetTextSize(.027);
-        if (finiteEventECalPosition) {
-          TGraph* ecalPosition = new TGraph(1);
-          ecalPosition->SetName(TString::Format("gPulseEventECalPositionL%d", layer+1));
-          ecalPosition->SetBit(kCanDelete); ecalPosition->SetPoint(0,eventECalY,eventECalX);
-          ecalPosition->SetMarkerStyle(29); ecalPosition->SetMarkerSize(2.2); ecalPosition->SetMarkerColor(kMagenta+2);
-          ecalPosition->Draw("P SAME");
-          ecalLegend->AddEntry(ecalPosition,TString::Format("Native ECal (unprojected): x = %.3f m, y = %.3f m",eventECalX,eventECalY),"p");
-        } else ecalLegend->AddEntry((TObject*)nullptr,"Native ECal position unavailable (non-finite x/y)","");
-        ecalLegend->Draw();
-      }
-      PulseStudySaveCanvas(canvas, directory + (single ? TString::Format("/event%lld_layer%d_xy.pdf", eventIndex, layer+1) : TString::Format("/detector_layer%d_xy.pdf", layer+1)));
-    }
-  }
-  TCanvas* counts = new TCanvas("cPulseEventBarHits", hPulseEventBarHits->GetTitle(), 1200, 742);
-  counts->SetCanvasSize(1200, 742); counts->SetLeftMargin(.10); counts->SetTopMargin(.10);
-  hPulseEventBarHits->SetStats(false); hPulseEventBarHits->SetMinimum(0);
-  hPulseEventBarHits->SetMaximum(std::max(1., 1.2*hPulseEventBarHits->GetMaximum()));
-  hPulseEventBarHits->SetLineColor(kBlack); hPulseEventBarHits->SetLineWidth(2); hPulseEventBarHits->Draw("HIST");
-  TLine* layerBoundary = new TLine(83.5, 0., 83.5, hPulseEventBarHits->GetMaximum());
-  layerBoundary->SetLineStyle(2); layerBoundary->SetBit(kCanDelete); layerBoundary->Draw();
-  TLatex label; label.SetNDC(); label.SetTextSize(.028);
-  label.DrawLatex(.25, .84, "Layer 1 (0-83)"); label.DrawLatex(.65, .84, "Layer 2 (84-167)");
-  PulseStudySaveCanvas(counts, directory + TString::Format("/event%lld_hits_vs_bar.pdf", eventIndex));
-  std::cout << "[CDet event maps] Saved event index " << eventIndex << " (not replay event number): " << hPulseEventBarHits->GetEntries()
-            << " coincident pulses. Six canvases remain open (including the all-ECal map). No secondary rx/ellipse cuts; loading cuts remain.\n  PDF output: " << directory << '\n';
+  std::vector<PulseStudyEventMapPulse> noLabels[2];
+  for (int layer = 0; layer < 2; ++layer) PulseStudyDrawMap(layer,false,noLabels,true);
+  showPulseStudyEvent(eventIndex,true);
+  std::cout << "[CDet event display] " << d.events.size() << " ECal-selected saved events. Use Previous / Next / Jump / Save PDFs.\n"
+            << "  Navigation updates the event canvases only. Rerun plotPulseStudyEventMaps to change cuts or output tag.\n";
 }
 
 // calibrationFile must contain the pixel constants used to replay the saved events.
