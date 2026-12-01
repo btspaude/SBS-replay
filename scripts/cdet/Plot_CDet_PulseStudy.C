@@ -151,9 +151,11 @@ TH2D* hStudyPixelLeVsToT[numBars][pixelsPerBar] = {};
 TH1D* hPulseSummaryBarDt[2] = {};
 TH1D* hPulseSummaryBarLe[2] = {};
 TH1D* hPulseSummaryBarLeCorr[2] = {};
+TH1D* hPulseSummaryBarLeCorrDtCut[2] = {};
 TH1D* hPulseSummaryPixelDt[2][pixelsPerBar] = {};
 TH1D* hPulseSummaryPixelLe[2][pixelsPerBar] = {};
 TH1D* hPulseSummaryPixelLeCorr[2][pixelsPerBar] = {};
+TH1D* hPulseSummaryPixelLeCorrDtCut[2][pixelsPerBar] = {};
 TH2D* hPulseSummaryBarLeVsToT[2] = {};
 TH2D* hPulseSummaryBarLeCorrVsToT[2] = {};
 TH2D* hPulseSummaryPixelLeVsToT[2][pixelsPerBar] = {};
@@ -314,6 +316,7 @@ void PulseStudySaveCanvas(TCanvas* canvas, const TString& filename)
   canvas->cd();
   const TString name = canvas->GetName();
   const bool position = pulseStudyPlotRoutine == "plotPulseStudyPositionCorrelations";
+  const bool barLeDtCut = pulseStudyPlotRoutine == "plotPulseStudyBars" && name.EndsWith("LeCorrDtCut");
   const bool layers = position && name.BeginsWith("cPulseLayers");
   const bool multiplicity = position && name == "cPulseBar30Multiplicity";
   const bool eventMap = pulseStudyPlotRoutine == "plotPulseStudyEventMaps";
@@ -322,6 +325,7 @@ void PulseStudySaveCanvas(TCanvas* canvas, const TString& filename)
   const bool ecalOnly = name == "cPulseBackgroundECalTime" || allEcalMap;
   TString secondaryTiming = multiplicity || ecalOnly ? pulseStudyPlotECalTiming : pulseStudyPlotSecondaryTiming;
   if (layers) secondaryTiming += "; bar 30 " + pulseStudyPlotDtWindow + "; L2: loading only";
+  else if (barLeDtCut) secondaryTiming += "; stored " + pulseStudyPlotDtWindow;
   else if ((position && !multiplicity && pulseStudyPlotPositionDt) || (eventMap && !allEcalMap && (singleEvent || pulseStudyPlotPositionDt)))
     secondaryTiming += "; " + pulseStudyPlotDtWindow;
   else if (position || eventMap) secondaryTiming += "; no secondary dt window";
@@ -332,7 +336,7 @@ void PulseStudySaveCanvas(TCanvas* canvas, const TString& filename)
       pulseStudyPlotEnergy,
       "Timing (load): " + (allEcalMap ? (pulseStudyLoadedPlotCuts.known ? PulseStudyWindow("t_{E}", pulseStudyLoadedPlotCuts.timeMin, pulseStudyLoadedPlotCuts.timeMax, "ns", false) : TString("unknown")) : pulseStudyPlotLoadingTiming),
       "Timing (secondary): " + (secondaryTiming.IsNull() ? TString("none") : secondaryTiming),
-      allEcalMap ? TString("Position: finite native ECal x/y; no CDet selection") : "Position (load): " + pulseStudyPlotLoadingPosition + "; secondary: " + secondaryPosition
+      allEcalMap ? TString("Position: finite ECal x/y; no CDet selection") : "Position (load): " + pulseStudyPlotLoadingPosition + "; secondary: " + secondaryPosition
   };
   if (name.Contains("CutComparison"))
     lines.push_back("Before-LE / before-ToT panels omit that secondary window; loading cuts remain.");
@@ -1551,6 +1555,7 @@ void getBarSigma(const char* configFile, const char* outputTag, bool ApplyYCorre
 // The optional ellipse uses branch dt; otherwise the configured x-residual cut applies.
 // dt uses vPulseDt. Raw and corrected LE are saved in ns; LE cuts always use raw LE.
 // dt starts from pulse.ecal_residual; optional y correction shifts plotted dt and corrected LE.
+// Additional summed/pixel corrected-LE spectra use the stored-dt position window, always on.
 // Leaves canvases open and does not change ROOT's batch setting. Use an interactive session.
 void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
                         const char* outputTag = nullptr, int studyBar = -1, int controlBar = -1,
@@ -1570,6 +1575,12 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
   if (std::isnan(DtMax)) DtMax = config.GetValue("display.ecal_cdet_dt_max", 150.0);
   if (studyBar == -1) studyBar = config.GetValue("pulse_pixel_timing.study_bar", 19);
   if (controlBar == -1) controlBar = config.GetValue("pulse_pixel_timing.control_bar", 30);
+  const double LeDtMin = config.GetValue("pulse_study.position_dt_min_ns", config.GetValue("pulse_study.fit_signal_min", -36.0));
+  const double LeDtMax = config.GetValue("pulse_study.position_dt_max_ns", config.GetValue("pulse_study.fit_signal_max", -20.0));
+  if (!std::isfinite(LeDtMin) || !std::isfinite(LeDtMax) || LeDtMin >= LeDtMax) {
+    std::cerr << "[CDet pulse bar summary] Invalid dt window for corrected-LE spectra.\n";
+    return;
+  }
   if (std::isnan(LeBinWidth)) LeBinWidth = config.GetValue("pulse_study.le_bin_width_ns", 1.0);
   if (std::isnan(LeDisplayMin)) LeDisplayMin = config.GetValue("display.le_min", 0.0);
   if (std::isnan(LeDisplayMax)) LeDisplayMax = config.GetValue("display.le_max", 60.0);
@@ -1719,6 +1730,7 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
         "dt-versus-projected-ECal-y diagnostics use original vPulseDt (pulse.ecal_residual), BEFORE optional y correction, with the full usual selection. Finite projected y required only for these new plots.",
         TString::Format("Projected-y display [%.12g,%.12g] m, requested bin width %.12g m; x axis zooms to occupied bins plus two bins of padding", YProjectionMin, YProjectionMax, YProjectionBinWidth),
         "Corrected-LE plots additionally require finite corrected LE; raw LE and dt plots retain pulses with nonfinite corrected LE.",
+        TString::Format("Additional le_corr_dt_cut / pixels_le_corr_dt_cut plots require %.12g <= original stored dt <= %.12g ns, BEFORE optional y correction, regardless of position_apply_dt_cut. All usual secondary cuts still apply; other LE plots have no added dt window.", LeDtMin, LeDtMax),
         "LE comparison: red omits ONLY secondary raw-LE window; blue applies all secondary cuts. Loading LE cut remains in both.",
         "ToT comparison: before omits ONLY secondary ToT window; finite ToT > 0 and secondary raw-LE cut remain. After applies all secondary cuts. Loading ToT cut remains in both.",
         TString::Format("dt display [%.12g,%.12g] ns, requested bin width %.12g ns", DtMin, DtMax, BinWidth),
@@ -1746,9 +1758,11 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sBarDt", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sBarLe", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sBarLeCorr", roles[selected]));
+    delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sBarLeCorrDtCut", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sPixelDt", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sPixelLe", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sPixelLeCorr", roles[selected]));
+    delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sPixelLeCorrDtCut", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sBarLeVsToT", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sBarLeCorrVsToT", roles[selected]));
     delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseSummary%sPixelLeVsToT", roles[selected]));
@@ -1758,6 +1772,7 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     delete hPulseSummaryBarDt[selected];
     delete hPulseSummaryBarLe[selected];
     delete hPulseSummaryBarLeCorr[selected];
+    delete hPulseSummaryBarLeCorrDtCut[selected];
     delete hPulseSummaryBarLeVsToT[selected];
     delete hPulseSummaryBarLeCorrVsToT[selected];
     delete hPulseBarDtVsRx[selected];
@@ -1767,6 +1782,7 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
       delete hPulseSummaryPixelDt[selected][pixel];
       delete hPulseSummaryPixelLe[selected][pixel];
       delete hPulseSummaryPixelLeCorr[selected][pixel];
+      delete hPulseSummaryPixelLeCorrDtCut[selected][pixel];
       delete hPulseSummaryPixelLeVsToT[selected][pixel];
       delete hPulseSummaryPixelLeCorrVsToT[selected][pixel];
       delete hPulsePixelDtVsRx[selected][pixel];
@@ -1796,9 +1812,11 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     hPulseSummaryBarDt[selected] = new TH1D(TString::Format("hPulseSummary%sBarDt", roles[selected]), TString::Format("%s bar %d: branch dt, all pixels;Stored pulse.ecal_residual (ns);Pulses", roles[selected], bar), nDtBins, DtMin, DtMax);
     hPulseSummaryBarLe[selected] = new TH1D(TString::Format("hPulseSummary%sBarLe", roles[selected]), TString::Format("%s bar %d: raw LE, all pixels;Raw CDet LE (ns);Pulses", roles[selected], bar), nLeBins, LeDisplayMin, LeDisplayMax);
     hPulseSummaryBarLeCorr[selected] = new TH1D(TString::Format("hPulseSummary%sBarLeCorr", roles[selected]), TString::Format("%s bar %d: corrected LE, all pixels;Corrected CDet LE (ns);Pulses", roles[selected], bar), nLeBins, LeDisplayMin, LeDisplayMax);
+    hPulseSummaryBarLeCorrDtCut[selected] = new TH1D(TString::Format("hPulseSummary%sBarLeCorrDtCut", roles[selected]), TString::Format("%s bar %d: corrected LE with dt cut, all pixels;Corrected CDet LE (ns);Pulses", roles[selected], bar), nLeBins, LeDisplayMin, LeDisplayMax);
     hPulseSummaryBarDt[selected]->SetDirectory(nullptr);
     hPulseSummaryBarLe[selected]->SetDirectory(nullptr);
     hPulseSummaryBarLeCorr[selected]->SetDirectory(nullptr);
+    hPulseSummaryBarLeCorrDtCut[selected]->SetDirectory(nullptr);
     hPulseSummaryBarLeVsToT[selected] = new TH2D(TString::Format("hPulseSummary%sBarLeVsToT", roles[selected]), TString::Format("%s bar %d: raw LE versus ToT, all pixels;ToT (ns);Raw CDet LE (ns);Pulses", roles[selected], bar), nTotBins, TotDisplayMin, TotDisplayMax, nLeBins, LeDisplayMin, LeDisplayMax);
     hPulseSummaryBarLeCorrVsToT[selected] = new TH2D(TString::Format("hPulseSummary%sBarLeCorrVsToT", roles[selected]), TString::Format("%s bar %d: corrected LE versus ToT, all pixels;ToT (ns);Corrected CDet LE (ns);Pulses", roles[selected], bar), nTotBins, TotDisplayMin, TotDisplayMax, nLeBins, LeDisplayMin, LeDisplayMax);
     hPulseSummaryBarLeVsToT[selected]->SetDirectory(nullptr);
@@ -1815,9 +1833,11 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
       hPulseSummaryPixelDt[selected][pixel] = new TH1D(TString::Format("hPulseSummary%sPixel%dDt", roles[selected], pixel), TString::Format("Pixel %d (ID %d): branch dt;Stored pulse.ecal_residual (ns);Pulses", pixel, id), nDtBins, DtMin, DtMax);
       hPulseSummaryPixelLe[selected][pixel] = new TH1D(TString::Format("hPulseSummary%sPixel%dLe", roles[selected], pixel), TString::Format("Pixel %d (ID %d): raw LE;Raw CDet LE (ns);Pulses", pixel, id), nLeBins, LeDisplayMin, LeDisplayMax);
       hPulseSummaryPixelLeCorr[selected][pixel] = new TH1D(TString::Format("hPulseSummary%sPixel%dLeCorr", roles[selected], pixel), TString::Format("Pixel %d (ID %d): corrected LE;Corrected CDet LE (ns);Pulses", pixel, id), nLeBins, LeDisplayMin, LeDisplayMax);
+      hPulseSummaryPixelLeCorrDtCut[selected][pixel] = new TH1D(TString::Format("hPulseSummary%sPixel%dLeCorrDtCut", roles[selected], pixel), TString::Format("Pixel %d (ID %d): corrected LE with dt cut;Corrected CDet LE (ns);Pulses", pixel, id), nLeBins, LeDisplayMin, LeDisplayMax);
       hPulseSummaryPixelDt[selected][pixel]->SetDirectory(nullptr);
       hPulseSummaryPixelLe[selected][pixel]->SetDirectory(nullptr);
       hPulseSummaryPixelLeCorr[selected][pixel]->SetDirectory(nullptr);
+      hPulseSummaryPixelLeCorrDtCut[selected][pixel]->SetDirectory(nullptr);
       hPulseSummaryPixelLeVsToT[selected][pixel] = new TH2D(TString::Format("hPulseSummary%sPixel%dLeVsToT", roles[selected], pixel), TString::Format("Pixel %d (ID %d): raw LE versus ToT;ToT (ns);Raw CDet LE (ns);Pulses", pixel, id), nTotBins, TotDisplayMin, TotDisplayMax, nLeBins, LeDisplayMin, LeDisplayMax);
       hPulseSummaryPixelLeCorrVsToT[selected][pixel] = new TH2D(TString::Format("hPulseSummary%sPixel%dLeCorrVsToT", roles[selected], pixel), TString::Format("Pixel %d (ID %d): corrected LE versus ToT;ToT (ns);Corrected CDet LE (ns);Pulses", pixel, id), nTotBins, TotDisplayMin, TotDisplayMax, nLeBins, LeDisplayMin, LeDisplayMax);
       hPulseSummaryPixelLeVsToT[selected][pixel]->SetDirectory(nullptr);
@@ -1834,11 +1854,13 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
       for (TH2* hist : {hPulseBarDtVsTot[selected], hPulseBarDtVsTotNoTotCut[selected], hPulseBarDtVsRx[selected]})
         hist->GetYaxis()->SetTitle("Y-corrected dt (ns)");
       hPulseSummaryBarLeCorr[selected]->GetXaxis()->SetTitle("Replay + y-corrected CDet LE (ns)");
+      hPulseSummaryBarLeCorrDtCut[selected]->GetXaxis()->SetTitle("Replay + y-corrected CDet LE (ns)");
       hPulseSummaryBarLeCorrVsToT[selected]->GetYaxis()->SetTitle("Replay + y-corrected CDet LE (ns)");
       for (int pixel = 0; pixel < pixelsPerBar; ++pixel) {
         hPulseSummaryPixelDt[selected][pixel]->GetXaxis()->SetTitle("Y-corrected dt (ns)");
         hPulsePixelDtVsRx[selected][pixel]->GetYaxis()->SetTitle("Y-corrected dt (ns)");
         hPulseSummaryPixelLeCorr[selected][pixel]->GetXaxis()->SetTitle("Replay + y-corrected CDet LE (ns)");
+        hPulseSummaryPixelLeCorrDtCut[selected][pixel]->GetXaxis()->SetTitle("Replay + y-corrected CDet LE (ns)");
         hPulseSummaryPixelLeCorrVsToT[selected][pixel]->GetYaxis()->SetTitle("Replay + y-corrected CDet LE (ns)");
       }
     }
@@ -1918,6 +1940,11 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
         if (std::isfinite(leCorr)) {
           hPulseSummaryBarLeCorr[selected]->Fill(leCorr);
           hPulseSummaryPixelLeCorr[selected][pixel]->Fill(leCorr);
+          // Gate on stored dt, so enabling y correction does not change the selected pulses.
+          if (dt >= LeDtMin && dt <= LeDtMax) {
+            hPulseSummaryBarLeCorrDtCut[selected]->Fill(leCorr);
+            hPulseSummaryPixelLeCorrDtCut[selected][pixel]->Fill(leCorr);
+          }
           hPulseSummaryBarLeCorrVsToT[selected]->Fill(totNs, leCorr);
           hPulseSummaryPixelLeCorrVsToT[selected][pixel]->Fill(totNs, leCorr);
         }
@@ -1929,7 +1956,7 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
       if (good_le && good_tot && (bar == studyBar || bar == controlBar)) ++filledPulses;
     }
   }
-  // Fourteen canvases per bar; overlay LE cuts on top and compare secondary ToT cuts below.
+  // Sixteen canvases per bar; overlay LE cuts on top and compare secondary ToT cuts below.
   for (int selected = 0; selected < 2; ++selected) {
     TCanvas* cComparison = new TCanvas(TString::Format("cPulseSummary%sCutComparison", roles[selected]), TString::Format("%s, %s bar %d: LE and ToT cut comparison", PulseStudyRunLabel(config, RunNumber).Data(), roles[selected], bars[selected]), 1600, 1400);
     // One wide dt overlay above the two ToT comparison panels.
@@ -2000,6 +2027,12 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     cBarLeCorr->Modified();
     cBarLeCorr->Update();
 
+    TCanvas* cBarLeCorrDtCut = new TCanvas(TString::Format("cPulseSummary%sBarLeCorrDtCut", roles[selected]), TString::Format("%s bar %d: summed corrected LE with dt cut", roles[selected], bars[selected]), 1000, 850);
+    cBarLeCorrDtCut->SetTopMargin(0.10);
+    hPulseSummaryBarLeCorrDtCut[selected]->Draw("HIST");
+    cBarLeCorrDtCut->Modified();
+    cBarLeCorrDtCut->Update();
+
     TCanvas* cPixelDt = new TCanvas(TString::Format("cPulseSummary%sPixelDt", roles[selected]), TString::Format("%s bar %d: pixel branch dt", roles[selected], bars[selected]), 1400, 1000);
     cPixelDt->Divide(4, 4);
     for (int pixel = 0; pixel < pixelsPerBar; ++pixel) {
@@ -2026,6 +2059,15 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     }
     cPixelLeCorr->Modified();
     cPixelLeCorr->Update();
+
+    TCanvas* cPixelLeCorrDtCut = new TCanvas(TString::Format("cPulseSummary%sPixelLeCorrDtCut", roles[selected]), TString::Format("%s bar %d: pixel corrected LE with dt cut", roles[selected], bars[selected]), 1400, 1000);
+    cPixelLeCorrDtCut->Divide(4, 4);
+    for (int pixel = 0; pixel < pixelsPerBar; ++pixel) {
+      cPixelLeCorrDtCut->cd(pixel + 1);
+      hPulseSummaryPixelLeCorrDtCut[selected][pixel]->Draw("HIST");
+    }
+    cPixelLeCorrDtCut->Modified();
+    cPixelLeCorrDtCut->Update();
 
     TCanvas* cBarLeVsToT = new TCanvas(TString::Format("cPulseSummary%sBarLeVsToT", roles[selected]), TString::Format("%s bar %d: summed raw LE versus ToT", roles[selected], bars[selected]), 1000, 850);
     cBarLeVsToT->SetTopMargin(0.10);
@@ -2097,16 +2139,18 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     if (lastYBin >= firstYBin) yHistogram->GetXaxis()->SetRange(std::max(1, firstYBin-2), std::min(nYProjectionBins, lastYBin+2));
     yHistogram->Draw("COLZ");
 
-    // Full-selection plots keep only a run/bar header; cuts are saved alongside PDFs.
+    // Add run/bar headers and compact cuts; the full cut report accompanies the PDFs.
     TCanvas* labeledCanvases[] = {cBarDt, cBarLe, cPixelDt, cPixelLe,
         cBarLeVsToT, cPixelLeVsToT, cBarDtVsRx, cPixelDtVsRx,
-        cBarLeCorr, cPixelLeCorr, cBarLeCorrVsToT, cPixelLeCorrVsToT, cDtVsECalYProjection};
+        cBarLeCorr, cPixelLeCorr, cBarLeCorrVsToT, cPixelLeCorrVsToT, cDtVsECalYProjection,
+        cBarLeCorrDtCut, cPixelLeCorrDtCut};
     const char* plotNames[] = {"dt", "raw_le", "pixels_dt", "pixels_raw_le",
         "le_vs_tot", "pixels_le_vs_tot", "dt_vs_rx", "pixels_dt_vs_rx",
-        "le_corr", "pixels_le_corr", "le_corr_vs_tot", "pixels_le_corr_vs_tot", "dt_before_y_vs_ecal_y_projected"};
-    for (int plot = 0; plot < 13; ++plot) {
+        "le_corr", "pixels_le_corr", "le_corr_vs_tot", "pixels_le_corr_vs_tot", "dt_before_y_vs_ecal_y_projected",
+        "le_corr_dt_cut", "pixels_le_corr_dt_cut"};
+    for (int plot = 0; plot < 15; ++plot) {
       TCanvas* canvas = labeledCanvases[plot];
-      const bool pixelGrid = plot == 2 || plot == 3 || plot == 5 || plot == 7 || plot == 9 || plot == 11;
+      const bool pixelGrid = plot == 2 || plot == 3 || plot == 5 || plot == 7 || plot == 9 || plot == 11 || plot == 14;
       canvas->cd();
       if (pixelGrid) {
         canvas->SetCanvasSize(1400, 1000);
@@ -2155,9 +2199,10 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
   }
   if (ApplyYCorrection) std::cout << "[CDet pulse bar summary] Y correction ON for both selected bars and fixed bar 30; raw LE and stored vectors unchanged.\n";
   std::cout << "[CDet pulse bar summary] Drew study bar " << studyBar << " and control bar " << controlBar
-            << "; selected " << filledPulses << " pulses. Thirty canvases remain open (including two pre-y-correction dt/y plots and two bar-30 ECal-time plots).\n"
+            << "; selected " << filledPulses << " pulses. Thirty-four canvases remain open (including four dt-cut corrected-LE plots).\n"
             << "  dt starts from vPulseDt; corrected LE starts from vPulseLeCorr; optional y correction applies to both.\n"
             << "  LE cuts still use raw vPulseLe; both LE displays share the configured range/binning.\n"
+            << "  Added corrected-LE spectra require " << LeDtMin << " <= stored dt <= " << LeDtMax << " ns (before y correction).\n"
             << "  dt versus rx uses the plotted dt against stored x residual.\n"
             << "  PDF output: " << outputDirectory << '\n';
 }
@@ -2529,10 +2574,10 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
       for (int coordinate = 0; coordinate < 3; ++coordinate) {
         delete gROOT->GetListOfCanvases()->FindObject(TString::Format("cPulseCorrelation%s%s%s", roles[selected], ecalNames[projected], coordinateNames[coordinate]));
         delete hPulsePositionCorrelation[selected][projected][coordinate];
-        const TString ecalLabel = TString::Format("ECal %s%s (m)", coordinate == 2 ? "y" : "x", projected ? " projected to pixel z" : " at ECal");
+        const TString ecalLabel = TString::Format("ECal %s%s (m)", coordinate == 2 ? "y" : "x", projected ? " projected to pixel z" : "");
         auto*& histogram = hPulsePositionCorrelation[selected][projected][coordinate];
         histogram = new TH2D(TString::Format("hPulseCorrelation%s%s%s", roles[selected], ecalNames[projected], coordinateNames[coordinate]),
-            TString::Format("%s, %s: %s vs ECal;%s;%s;Pulses", PulseStudyRunLabel(config, RunNumber).Data(), scopes[selected].Data(), coordinateNames[coordinate], ecalLabel.Data(), cdetLabels[coordinate]),
+            TString::Format("%s, %s: %s vs ECal%s;%s;%s;Pulses", PulseStudyRunLabel(config, RunNumber).Data(), scopes[selected].Data(), coordinateNames[coordinate], projected ? " projection" : "", ecalLabel.Data(), cdetLabels[coordinate]),
             nPositionBins, PositionMin, PositionMax, nPositionBins, PositionMin, PositionMax);
         histogram->SetDirectory(nullptr);
         histogram->SetStats(false);
@@ -2597,7 +2642,7 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
       TString::Format("%s, full detector: channel CDet x;Channel CDet x (m);Pulses", PulseStudyRunLabel(config, RunNumber).Data()),
       nPositionBins, PositionMin, PositionMax);
   hPulsePositionECalX = new TH1D("hPulsePositionECalX",
-      TString::Format("%s: native ECal x, events with accepted CDet pulses;ECal x at ECal (m);Events", PulseStudyRunLabel(config, RunNumber).Data()),
+      TString::Format("%s: ECal x, events with accepted CDet pulses;ECal x (m);Events", PulseStudyRunLabel(config, RunNumber).Data()),
       nPositionBins, PositionMin, PositionMax);
   hPulsePositionCDetX->SetDirectory(nullptr);
   hPulsePositionECalX->SetDirectory(nullptr);
@@ -2931,7 +2976,7 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
     canvas->Update();
     PulseStudySaveCanvas(canvas, outputDirectory + "/" + positionFiles[position]);
   }
-  TCanvas* xOverlay = new TCanvas("cPulsePositionNativeXOverlay", "Channel CDet x and native ECal x", 1200, 742);
+  TCanvas* xOverlay = new TCanvas("cPulsePositionNativeXOverlay", "Channel CDet x and ECal x", 1200, 742);
   xOverlay->SetCanvasSize(1200, 742); xOverlay->SetTopMargin(.10); xOverlay->SetLeftMargin(.12); xOverlay->SetRightMargin(.05);
   TH1* cdetX = hPulsePositionCDetX->DrawCopy("HIST", "_overlay");
   TH1* ecalX = hPulsePositionECalX->DrawCopy("HIST SAME", "_overlay");
@@ -2940,13 +2985,13 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
   const bool scaleECal = cdetPeak > 0. && ecalPeak > 0.;
   const double ecalScale = scaleECal ? cdetPeak/ecalPeak : 1.;
   ecalX->Scale(ecalScale); // Display copy only: preserve the original event counts.
-  cdetX->SetTitle(TString::Format("%s: channel CDet x and native ECal x;Position x (m);Counts (ECal scaled to CDet peak)", PulseStudyRunLabel(config, RunNumber).Data()));
+  cdetX->SetTitle(TString::Format("%s: channel CDet x and ECal x;Position x (m);Counts (ECal scaled to CDet peak)", PulseStudyRunLabel(config, RunNumber).Data()));
   cdetX->SetMaximum(1.45*std::max(1.,std::max(cdetPeak,ecalPeak*ecalScale)));
   cdetX->SetLineColor(kBlue+1); ecalX->SetLineColor(kRed+1);
   TLegend* xLegend = new TLegend(.55,.76,.94,.88);
   xLegend->SetBit(kCanDelete); xLegend->SetBorderSize(0); xLegend->SetFillColor(kWhite);
   xLegend->AddEntry(cdetX,"Channel CDet x (per pulse)","l");
-  xLegend->AddEntry(ecalX,scaleECal ? TString::Format("Native ECal x #times %.3g",ecalScale) : TString("Native ECal x (no peak to scale)"),"l"); xLegend->Draw();
+  xLegend->AddEntry(ecalX,scaleECal ? TString::Format("ECal x #times %.3g",ecalScale) : TString("ECal x (no peak to scale)"),"l"); xLegend->Draw();
   PulseStudySaveCanvas(xOverlay, outputDirectory + "/detector_cdet_x_and_ecal_x_native.pdf");
 
   std::cout << "[CDet position correlations] Selected " << filledPulses
@@ -3165,10 +3210,10 @@ void PulseStudyDrawEventMap(const std::vector<PulseStudyEventMapPulse>& eventPul
     auto* star = new TGraph(1);
     star->SetName("gPulseEventECalPosition"); star->SetBit(kCanDelete); star->SetPoint(0,ecalY,ecalX);
     star->SetMarkerStyle(29); star->SetMarkerSize(2.2); star->SetMarkerColor(kMagenta+2); star->Draw("P SAME");
-    legend->AddEntry(star,"Native ECal (unprojected)","p");
-  } else legend->AddEntry((TObject*)nullptr,"Native ECal unavailable","");
+    legend->AddEntry(star,"ECal","p");
+  } else legend->AddEntry((TObject*)nullptr,"ECal position unavailable","");
   legend->Draw();
-  const TString coordinates = finiteECal ? TString::Format("Native ECal: x = %.3f m, y = %.3f m",ecalX,ecalY) : TString("Native ECal position unavailable (non-finite x/y)");
+  const TString coordinates = finiteECal ? TString::Format("ECal x = %.3f m, ECal y = %.3f m",ecalX,ecalY) : TString("ECal position unavailable (non-finite x/y)");
   auto* note = new TLatex(.12,.805,coordinates);
   note->SetName("pulseEventECalCoordinates"); note->SetBit(kCanDelete); note->SetNDC(); note->SetTextSize(.024); note->Draw();
   PulseStudySaveCanvas(canvas,save ? d.directory+TString::Format("/event%lld_layers_xy.pdf",d.current) : TString(""));
@@ -3477,7 +3522,7 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
       TString::Format("Block outlines: %zu DB centers; nominal square width %.12g m, independent of histogram bins. Outlines are clipped to display bounds and do not change counts or cuts.",ecalDB["xpos"].size(),ecalBlockWidth)
     }, true)) return;
   delete gROOT->GetListOfCanvases()->FindObject("cPulseECalMap"); delete hPulseECalMap;
-  hPulseECalMap = new TH2D("hPulseECalMap", TString::Format("%s: all ECal-selected events;Native ECal y (m);Native ECal x (m);Events", runLabel.Data()),
+  hPulseECalMap = new TH2D("hPulseECalMap", TString::Format("%s: all ECal-selected events;ECal y (m);ECal x (m);Events", runLabel.Data()),
       ecalMapYBins, ecalMapYMin, ecalMapYUpper, ecalMapXBins, ecalMapXMin, ecalMapXUpper);
   hPulseECalMap->SetDirectory(nullptr); hPulseECalMap->SetStats(false);
   for (size_t event = 0; event < nECalEvents; ++event) {
