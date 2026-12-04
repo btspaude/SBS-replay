@@ -1,8 +1,9 @@
-# CDet pulse ToT cut study
+# CDet individual pulse-cut studies
 
 ## Purpose and scope
 
-`scanPulseStudyToT()` in `Plot_CDet_PulseStudy.C` measures relative retention of
+`scanPulseStudyToT()`, `scanPulseStudyRx()`, and `scanPulseStudyRawLE()` in
+`Plot_CDet_PulseStudy.C` measure relative retention of
 the CDet–ECal timing-peak excess and rejection of the background underneath that
 peak. Start with LH2 run 6077 and control bar 30. Run 5710 has separate starting
 timing ranges and must be inspected independently.
@@ -22,7 +23,9 @@ From `scripts/cdet`, with the usual ROOT/analyzer setup and `OUT_DIR`:
 ```cpp
 .L Plot_CDet_PulseStudy.C+
 Plot_CDet_PulseStudy("CDet_run6077_pulse_pixel_timing.conf");
-scanPulseStudyToT("CDet_run6077_pulse_pixel_timing.conf", "tot_scan_first");
+scanPulseStudyToT("CDet_run6077_pulse_pixel_timing.conf", "individual_cuts");
+scanPulseStudyRx("CDet_run6077_pulse_pixel_timing.conf", "individual_cuts");
+scanPulseStudyRawLE("CDet_run6077_pulse_pixel_timing.conf", "individual_cuts");
 ```
 
 The updated run-6077 and run-5710 configs start loading at **ToT > 0 ns** and
@@ -53,12 +56,60 @@ Otherwise use at least 20 replicas; the default is 200. Do not use preview
 plots as a final uncertainty-bearing result.
 
 Empty/omitted output tags use `pulse_study.output_tag`, then
-`run<run>_tot_scan` if that is empty. Reusing a tag replaces the same filenames.
+`run<run>_cut_scan` if that is empty. Reusing a tag replaces the same filenames.
+
+## Individual x-residual and raw-LE scans
+
+The three routines have the same arguments: config, output tag, optional threshold
+vector, optional dt bin width/display bounds, and optional bootstrap count.
+
+| Scan | Config list | Default thresholds | Passing condition |
+|---|---|---|---|
+| ToT | `cut_study.tot_thresholds_ns` | 0, 2, ..., 20 ns | ToT > 0 and ToT >= threshold |
+| x residual | `cut_study.rx_thresholds_m` | 1, 0.5, 0.25, 0.15, 0.10, 0.08, 0.06, 0.04 m | finite abs(stored rx) <= threshold |
+| raw LE | `cut_study.le_upper_thresholds_ns` | 30, 29, ..., 15 ns | le_min_ns < raw LE < threshold |
+
+Each scan tightens only its named cut. ToT thresholds increase; rx and LE upper
+limits decrease. With the shipped configs the common loose baseline is ToT > 0,
+abs(rx) <= 1 m, and 0 < raw LE < 30 ns, with identical ECal/replay/loading cuts.
+The raw-LE scan starts at `cut_study.le_max_ns`; the rx scan starts at the
+recorded loading rx bound, or `cut_study.rx_max_m` when `apply_rx_cut` is enabled.
+Both hold ToT at the first configured ToT threshold. Explicit ToT argument lists
+use their own first threshold as baseline; match the config if comparing scans.
+The routines reject incompatible ordering, mismatched starting rx/LE limits, or
+loading cuts that already removed the requested sample. Reload before widening
+loading cuts. Raw LE is `vPulseLe` in ns; rx is the stored `vPulseXResiduals`.
+
+Every selected pulse fills both its dt histogram and its raw-LE histogram.
+Raw-LE plots include all finite dt values, including dt underflow/overflow;
+they are observed distributions, without a signal-window requirement or
+background subtraction. Each non-baseline raw-LE plot overlays the loose
+baseline in gray and the selected pulses in blue. Dashed vertical lines show
+raw-LE bounds. Binning comes from `pulse_study.le_bin_width_ns` and
+`display.le_min/max`; the final display edge extends to a whole bin when needed.
+Raw-LE flow counts are retained and exported.
+
+Each family reports background-subtracted **relative pulse-signal retention**
+S/S0, background rejection 1-B/B0, purity, yields, fit status, and statistical
+errors. These are not absolute detector efficiencies. The event bootstrap uses
+shared weights across nested thresholds. The same baseline, seed, and event
+order give correlated resampling across these scans as well.
+
+Keep the dt signal and sideband bounds fixed while comparing cuts. Raw LE and
+corrected dt share timing information, and spatial cuts may select a different
+background population. A restrictive cut can therefore reshape dt and invalidate
+the sigmoid model even if minimization converges. Inspect chi-square, the spectra,
+and fit statuses; failed fits are unavailable rather than zero efficiency.
+
+Combined cuts are deliberately deferred until the individual scans have been
+reviewed and working points chosen. Their joint efficiency must later be measured
+by applying those cuts together; do not multiply these individual efficiencies.
 
 ## Fixed sample and the two different timing windows
 
-The **raw-LE selection** stays fixed at `cut_study.le_min_ns/max_ns`, initially
-0–30 ns, for every threshold. Raw LE means `vPulseLe`, with the 0.01 conversion
+The **baseline raw-LE selection** is `cut_study.le_min_ns/max_ns`, initially
+0–30 ns. It stays fixed throughout the ToT and rx scans; the raw-LE scan tightens
+only its upper limit. Raw LE means `vPulseLe`, with the 0.01 conversion
 to ns and without the replay timing corrections.
 
 The **dt counting window** is separate: `cut_study.count_dt_min_ns/max_ns`.
@@ -70,14 +121,14 @@ threshold's fitted mean or sigma.
 | Quantity | Run 6077 starting setting | Run 5710 starting setting |
 |---|---:|---:|
 | Raw LE selection | 0 < LE < 30 ns | 0 < LE < 30 ns |
-| Fixed dt count window | [-36, -20) ns | [-20, 10) ns |
-| Primary signal + background fit range | [-45, -12] ns | [-30, 20] ns |
-| Sideband diagnostic range | [-43, -10] ns | [-45, 40] ns |
+| Fixed dt count window | [-32, -22) ns | [-20, 10) ns |
+| Gaussian + line fit (signal window only) | [-32, -22) ns | [-20, 10) ns |
+| Outer sigmoid background range | [-43, -10) ns | [-45, 40) ns |
 | Fitted sigma bounds | 0.5–8 ns | 0.5–12 ns |
 
 These are **starting ranges, not validated physics results**. Inspect the peak,
-tails, and residuals before choosing final ranges. The background diagnostics
-exclude the fixed dt counting window. Check for signal leakage into their
+tails, and residuals before choosing final ranges. The sigmoid background fit and its chi-square
+exclude the fixed dt counting window, which is also the Gaussian-plus-line fit region. Check for signal leakage into their
 sidebands; changing the counting/exclusion window is a separate robustness study.
 
 All fit/count edges must lie on histogram edges. The routine rejects incompatible
@@ -95,7 +146,7 @@ Other selections:
 
 - Uses `pulse_pixel_timing.control_bar` (initially 30).
 - Reuses the usual secondary ECal energy/time switches and bounds. Those
-  selections are identical at every ToT threshold and also define the reported
+  selections are identical at every threshold and also define the reported
   ECal-event denominator, which includes zero-CDet events.
 - Does not apply the other secondary pulse ToT, LE, dt, or ellipse switches.
   This prevents the cut being scanned from being imposed twice.
@@ -108,146 +159,142 @@ Other selections:
 - Does not apply an ECal–HCal coincidence cut. The new ECal–HCal timing plot is
   an independent diagnostic for a later event-selection study.
 
-Freeze calibration, corrections, input events, and all non-ToT cuts throughout
-one scan. Efficiencies for correlated cuts must not be multiplied as if independent.
+Freeze calibration, corrections, input events, and all cuts other than the
+named scan axis throughout each scan. Efficiencies for correlated cuts must not be multiplied as if independent.
 
-## Primary extraction: Gaussian plus linear background
+## Separate background and signal-region fits
 
-For every threshold independently, fit the dt histogram with
+At every threshold of each scan, perform two independent fits to disjoint dt bins:
 
-\[
- f(t)=A\exp[-(t-\mu)^2/(2\sigma^2)]+b(t),
- \qquad
- b(t)=b_L+(b_R-b_L)\frac{t-t_L}{t_R-t_L}.
-\]
+- **Falling sigmoid background:** use `cut_study.background_min_ns/max_ns` as
+  the outer range, excluding the entire `cut_study.count_dt_min_ns/max_ns`
+  signal window. These sidebands alone determine the background estimate.
+- **Gaussian plus nonnegative linear term:** fit only inside that signal
+  window. This provides peak mean, width, and a local fit-quality diagnostic.
+  Its linear term is not used in the background subtraction.
 
-The endpoint heights `bL` and `bR` are constrained nonnegative, ensuring the
-linear background is nonnegative across the fit range. The peak mean stays
-inside the fixed count window, and sigma stays inside its configured bounds.
-A mean or width at its constraint is flagged as an unusable fit. Amplitude,
-mean, width, and both background heights are refitted at every threshold.
+For example, set:
 
-ROOT fits use a binned Poisson likelihood, include empty bins, and integrate the
-model over each bin (`L` and `I` options). The function is expressed in expected
-counts per bin, so an integrated function must be divided by bin width to obtain
-an event/pulse count. See the [ROOT histogram fitting reference](https://root.cern.ch/doc/master/classTH1.html).
+```text
+cut_study.background_min_ns: -43.0
+cut_study.background_max_ns: -15.0
+cut_study.count_dt_min_ns: -32.0
+cut_study.count_dt_max_ns: -22.0
+```
 
-For the fixed dt window W=[a,b) and bin width h:
+The sigmoid fits `[-43,-32)` and `[-22,-15)` ns; Gaussian+line fits
+`[-32,-22)` ns. Both reduced chi-square labels appear on each
+`pulse.ecal_residual` spectrum. The sigmoid is drawn **solid across the whole
+outer range**, including its interpolation through the excluded signal window.
+Drawing that interpolation does not include those data in the background fit.
 
-\[
- N=\sum_{\text{bins in }W} n_j,
- \qquad B=\frac{1}{h}\int_a^b b(t)\,dt,
- \qquad S=N-B.
-\]
+The old `cut_study.fit_min_ns/max_ns` keys are ignored with a console notice
+if present in an older config. Set the outer bounds with `background_*` and
+set the signal/count/exclusion window with `count_dt_*`. The shipped configs
+retain their prior background and counting bounds; the example above is not
+imposed on either run. All edges must align with histogram bin edges. Require
+both sidebands, more than three sideband bins total, and more than five signal
+bins, so both reduced chi-square calculations have positive degrees of freedom.
 
-For this straight background line,
+### Falling sigmoid and the reported yields
 
-\[
- B=\frac{b-a}{h}\left[b_L+
- \frac{b_R-b_L}{t_R-t_L}\left(\frac{a+b}{2}-t_L\right)\right].
-\]
-
-The reference values S0 and B0 come from the first ToT threshold. Each row reports:
-
-\[
- \epsilon_S(c)=S(c)/S_0,\qquad
- R_B(c)=1-B(c)/B_0,\qquad
- P(c)=S(c)/N(c).
-\]
-
-`signal_per_ecal_event = S / N_ECal` is also recorded as a conditional pulse yield.
-It is not a detector efficiency. Its denominator is fixed throughout this ToT-only scan.
-
-No negative signals or out-of-range ratios are clipped to look physical. Failed
-fits and invalid denominators produce unavailable estimates (`nan`), not zeros.
-Numerical fit acceptance requires successful minimization, a usable covariance
-matrix, sufficient entries, and finite physical background predictions. Numerical
-success does **not** demonstrate that the model describes the data adequately.
-
-## Sideband background-model comparisons
-
-Each spectrum also receives **four diagnostic fits to the dt sidebands only**:
-a straight line, a quadratic, a standard exponential, and a falling sigmoid
-over the same `cut_study.background_min_ns/max_ns` range.
-The peak window is excluded from the fit; its bins are not set to zero.
-Empty bins outside the exclusion remain part of the likelihood.
-
-Both sidebands constrain one common background function, whose interpolation
-under the peak gives alternative estimates of B and S. These functions are
-drawn across the excluded window for comparison. They are **not additional
-background terms to subtract** on top of the primary background.
-
-The new models are
+The only background model used by the scan is
 
 \[
- B_{\rm exp}(t)=\exp[p_0+k(t-t_c)],\qquad
- B_{\rm sigmoid}(t)=\frac{A}{1+\exp[(t-t_0)/w]},\quad A>0,\ w>0,
+ b(t)=\frac{A}{1+\exp[(t-t_0)/w]},\qquad A>0,\quad w>0.
 \]
 
-where `tc` is the fixed counting-window midpoint. Centering the exponential
-improves numerical conditioning and does not change the ordinary exponential
-family. Its two fitted parameters are log height at `tc` and slope `k`; the
-slope can have either sign, allowing the data to reveal a rising or falling
-trend. The CSV reports height `exp(p0)` and slope in inverse ns.
+Its three parameters are plateau height A, turnover midpoint t0, and positive
+width w. Fit the two sidebands together with a binned Poisson likelihood and
+bin-integrated predictions (`L` and `I` options). Retain empty sideband bins;
+reject signal bins rather than setting their contents to zero. Neither seeds,
+parameter bounds, likelihood, nor background chi-square use signal-window data.
 
-The sigmoid has three fitted parameters: plateau height `A`, falloff midpoint
-`t0`, and positive width `w`. It approaches a constant at more-negative dt and
-an exponential tail at larger dt. This is an empirical candidate for the observed
-plateau and falling edge, not an established physical background mechanism.
-The CSV records all three parameters.
+Try three midpoint seeds and two width seeds, retaining the usable solution
+with the lowest likelihood objective. The midpoint is bounded by the outer
+background range; width lies between 0.05 histogram bin widths and ten outer
+range spans. The plateau's upper bound is 100 times the highest sideband bin
+(at least 10). Flag solutions at bounds, failed minimization, unusable covariance,
+nonfinite predictions, or insufficient sideband statistics. Numerical success
+alone does not establish a defensible background under the peak.
 
-Choose the common lower fit edge on the flat portion, **after the distant
-left-hand rolloff**, and include the visible right-side background. The run-6077
-lower bound starts at -43 ns, on the plateau visible in the local 100,000-event
-check, excluding the far-left rolloff. This starting choice needs validation
-with the analysis sample; 5710 retains its own starting bounds and needs
-separate inspection.
-The left plateau alone does not determine `t0` and `w`; check that the right-side
-data constrain the turnover, especially when it lies inside the excluded peak.
+For the fixed signal window W=[a,b) and histogram bin width h:
 
-Both new models use the same Poisson likelihood/bin integration as the other
-fits. The exponential tries a flat and a sideband-slope seed. The sigmoid tries
-three midpoint seeds and two width seeds, retaining the usable solution with
-the lowest likelihood objective. Numerical bounds are reported in the cuts TXT:
-the sigmoid midpoint lies within the background range, its width is between
-0.05 histogram bin widths and 10 background-range spans, and its plateau is
-between zero and 100 times the highest sideband bin (upper limit at least 10).
-The exponential log height is bounded between -30 and the log of that same
-height limit; its slope magnitude is bounded by 50/background-range span.
-Fits at those bounds, with failed minimization/covariance, or with insufficient
-sideband statistics are flagged unavailable rather than reported as zero yield.
+\[
+ N=\sum_{j\in W}n_j,\qquad
+ B=\frac{1}{h}\int_a^b b(t)\,dt,\qquad S=N-B.
+\]
 
-Each spectrum overlays the usable models and labels their **reduced Pearson
-chi-square**. For the exponential, ndf is the common fitted-sideband bin count
-minus 2; for the sigmoid, it is that count minus 3. Excluded signal bins do not
-enter either chi-square. The CSV includes chi-square, ndf, reduced chi-square,
-fit status, fitted parameters, and alternative window B/S for both new models.
+The first ToT threshold supplies S0 and B0. Report
 
-A line across a wide range may fail on rounded edges. Compare the curves,
-Pearson chi-square diagnostics, and alternate yields before deciding which
-range/model is defensible. Negative background predictions across the diagnostic
-range are flagged. The wider-fit estimates are recorded in the CSV but do not
-silently replace the primary efficiency calculation. Their spread is a model
-comparison, not automatically a statistical or systematic confidence interval.
-Compare the four sideband diagnostics on their shared bins; the primary
-Gaussian-plus-line chi-square covers a different range including the signal,
-so its numerical value is not a like-for-like model ranking. A smaller reduced
-chi-square alone does not validate extrapolation through the excluded window.
+\[
+ \epsilon_S(c)=S(c)/S_0,\qquad R_B(c)=1-B(c)/B_0,
+ \qquad P(c)=S(c)/N(c).
+\]
 
-A second Gaussian is not assumed. It can be investigated later if justified by
-the background shape. No routine automatically selects whichever model gives
-the most favorable efficiency.
+`signal_per_ecal_event = S / N_ECal` is a conditional pulse yield, not detector
+efficiency. The ECal denominator remains fixed for each individual scan. Never
+subtract the Gaussian-plus-line fit's local line in addition to the sigmoid.
+Negative signals and unusual ratios remain unclipped; invalid fits/denominators
+produce unavailable estimates (`nan`). A failed peak-shape fit does not invalidate
+an otherwise usable sigmoid estimate, and vice versa.
+
+The line, quadratic, and exponential sideband comparison fits have been removed
+from this routine. Choose the lower background edge on the plateau after any
+far-left rolloff; retain right-side data to constrain the falling edge. A plateau
+alone cannot locate a turnover hidden under the excluded peak. Check signal-tail
+leakage and range sensitivity before interpreting retention or rejection.
+
+### Gaussian plus line in the signal window
+
+Fit only the signal-window bins with
+
+\[
+ f(t)=H\exp[-(t-\mu)^2/(2\sigma^2)]
+       +\ell_L+(\ell_R-\ell_L)\frac{t-a}{b-a}.
+\]
+
+Both local-line endpoint heights are constrained nonnegative. Mean stays within
+[a,b); sigma stays within the configured bounds. All five parameters are free
+within their limits and refitted independently at each threshold. Seeds use only
+signal-window data; several width and baseline starts reduce sensitivity to
+initialization. Fits use the same bin-integrated Poisson likelihood. Failed fits,
+unusable covariance, or mean/width at bounds are flagged unavailable. A narrow
+window can leave width and baseline weakly constrained; shrinking it does not
+guarantee an improved or reliable fit.
+
+### Fit-quality labels and CSV meanings
+
+Each plot labels two separate reduced Pearson chi-square values:
+
+- Sigmoid: sum over the fitted sideband bins only, ndf = sideband bins minus 3.
+- Gaussian+line: sum over signal-window bins only, ndf = signal bins minus 5.
+
+They use different data and are not a like-for-like model ranking. There is no
+single combined reduced chi-square. Failed fits display their status instead of
+a fabricated chi-square value. A smaller background reduced chi-square does not
+validate interpolation through the excluded window.
+
+The CSV's `background`, `signal`, retention/rejection, errors, `fit_status`,
+`pearson_chi2`, `ndf`, and `reduced_chi2` now describe the sigmoid-based extraction.
+`background_model=falling_sigmoid` identifies this change in estimator. Outer
+bounds and sigmoid parameters are also recorded. `mean_ns`, `sigma_ns`, and
+`signal_fit_*` describe the independent Gaussian-plus-line fit. The former
+alternative-model columns are removed; consumers of those columns must be updated.
 
 ## Statistical uncertainty and fit quality
 
-N and the fitted B use overlapping data, and each threshold's sample is nested
-inside the baseline. Consequently, adding their variances as if independent or
-applying a simple binomial interval to S/S0 is inappropriate.
+N and the fitted B now use disjoint histogram bins, but pulses from one event
+can populate both regions, and each threshold's sample is nested inside the
+baseline. Consequently, treating all yields as independent or applying a simple
+binomial interval to S/S0 is inappropriate.
 
 The implemented **event-level Poisson bootstrap** assigns every contributing
 event an independent integer weight drawn from Poisson(1). All pulses in that
 event receive the same weight, and that weight is reused at every threshold.
-Each resampled spectrum is refitted, and S, B, S/S0 and 1-B/B0 are recomputed.
+Each resampled spectrum receives a new sideband-only sigmoid fit, and S, B,
+S/S0 and 1-B/B0 are recomputed using its interpolated background. The signal-only
+Gaussian-plus-line diagnostic is not needed for these yield errors.
 Events with no qualifying control-bar pulse contribute zero to these quantities
 and need not be stored in the bootstrap list.
 
@@ -267,9 +314,9 @@ when their denominators are valid. The baseline S and B themselves have errors.
 The same-seed bootstrap is reproducible. It includes event clustering, the
 statistical fit uncertainty, and overlap between cut samples. It does **not**
 include background-model, fit-range, calibration, drift, or detector systematics.
-Sideband alternatives, including the exponential and sigmoid, are not bootstrapped
-in this initial implementation. Their yields/parameters are diagnostic central
-estimates; the reported retention/rejection errors still refer to the primary fit.
+The sigmoid is refitted in every replica using the same exclusion, multiple
+starts, bounds, and acceptance rules as the central fit. The reported errors
+therefore correspond to the sigmoid-based extraction.
 
 The displayed chi-square is Pearson's sum `(observed-expected)^2/expected` over
 the bins actually fitted, with ndf = number of fitted bins minus parameters.
@@ -279,31 +326,48 @@ Poisson objective or an automatic model-validation criterion.
 
 ## Outputs and validation
 
-Files are saved under `PusleStudy/<tag>/`:
+The ToT scan saves under `PusleStudy/<tag>/`; rx and raw-LE scans use
+`PusleStudy/<tag>/rx_scan/` and `PusleStudy/<tag>/raw_le_scan/`. Sharing a tag
+therefore keeps all three studies together without replacing their outputs.
+Each scan saves:
 
-- One dt PDF for each ToT threshold, with the primary and usable diagnostic fits.
-- `signal_retention_vs_tot.pdf`.
-- `background_rejection_vs_tot.pdf`.
+- One dt PDF per threshold, with the sigmoid and signal-window fits, plus a
+  corresponding `*_raw_le.pdf` for exactly the same selected pulses.
+- `signal_retention_vs_<axis>.pdf`.
+- `background_rejection_vs_<axis>.pdf`.
 - `background_rejection_vs_signal_retention.pdf`.
-- `tot_scan.csv`: observed counts, fitted/subtracted yields, bootstrap errors,
-  efficiency/rejection/purity, fit parameters/status, flow counts, and alternative
-  sideband results. Unavailable values are `nan`.
-- `scanPulseStudyToT_cuts.txt`: resolved selections, actual loading cuts,
+- `<axis>_scan.csv` (`tot`, `rx`, or `raw_le`): observed counts, fitted/subtracted yields, bootstrap errors,
+  retention/rejection/purity, both fit-quality diagnostics and statuses,
+  sigmoid parameters, peak mean/width, and flow counts. Each row records
+  `scan_axis`, `scan_threshold`, and actual `tot_min_ns`, `rx_max_m`,
+  `le_min_ns`, `le_max_ns`. `raw_pulse_retention` is the all-dt observed pulse
+  count divided by the baseline count, without background subtraction. It is
+  distinct from the signal `retention` column. Unavailable values are `nan`.
+- `scanPulseStudyToT_cuts.txt`, `scanPulseStudyRx_cuts.txt`, or
+  `scanPulseStudyRawLE_cuts.txt`: resolved selections, actual loading cuts,
   model/range/bootstrap definitions, processed count and input ROOT-file list.
 - `scan_config_snapshot.conf`: the configuration read for that scan; explicit
   display/threshold/bootstrap argument overrides are recorded in the cut report.
 
-The baseline spectrum and three summary canvases remain interactive. The other
-per-threshold spectra are saved without opening a window for each point.
-Calling the routine again replaces its histograms/canvases, avoiding accumulation.
+Every threshold has separate dt and raw-LE canvases and saved PDFs. The dt
+canvas shows both fit-quality labels. All spectra and three summary canvases per
+scan remain open in interactive ROOT: 25 for ToT, 19 for rx, and 35 for raw LE
+with the default grids. The families have separate names and storage, so running
+one does not close another. Repeating a family replaces only its own canvases,
+including stale thresholds if its list changes. Batch ROOT remains batch.
 
-Before adopting cuts, inspect the fits, vary fit/background/counting ranges,
+Before adopting cuts, inspect the fits, vary background/counting ranges,
 check the rejected-pulse population and additional control bars, then validate
 chosen cuts on held-out segments or an independent comparable run. This initial
 routine does not automatically optimize cuts or construct a development/validation
 split. Keep 6077 and 5710 normalized to their own baselines.
 
-## Initial implementation checks (December 3, 2026)
+## Historical checks before the split-fit update (December 3, 2026)
+
+The results below describe the previous implementation and estimator, not the
+current sigmoid-based extraction. They are retained as analysis history.
+
+### Initial implementation
 
 A generated mixture with known signal/background populations recovered the
 window signal and retention within statistical uncertainty. Two deliberately
@@ -327,7 +391,7 @@ a defensible background range/shape, and quantify extraction sensitivity before
 adopting cut thresholds. The scan's statistical errors do not cover this model
 dependence.
 
-## Exponential and falling-sigmoid checks (December 3, 2026)
+### Exponential and falling-sigmoid comparison checks
 
 Generated spectra with a known falling sigmoid and a known exponential exercised
 both fits. The matching models recovered the background integral within 5% in
@@ -353,3 +417,61 @@ a final signal efficiency. The primary Gaussian-plus-line extraction and its
 bootstrap errors remain unchanged. Vary the sideband/exclusion boundaries and
 check signal-tail contamination before promoting a diagnostic model to the
 primary extraction.
+
+## Split-fit implementation checks (December 4, 2026)
+
+ROOT ACLiC compilation and generated-spectrum checks used outer bounds
+[-43,-15) ns, signal bounds [-32,-22) ns, and 1 ns bins. Multiplying only the
+signal-window counts by ten, or removing those counts, left the sigmoid
+parameters, background integral, and sideband chi-square identical. Multiplying
+only counts outside the signal window left the Gaussian-plus-line mean, width,
+and chi-square identical. Ndf was 15 for the sigmoid and 5 for Gaussian+line.
+
+A fluctuated known-sigmoid sample gave B=2839.7 with bootstrap standard deviation
+206.0 against a true integral of 3000. Forty event-bootstrap replicas retained
+paired pulses together; thresholds selecting identical pulses had identical
+estimates and errors. Empty high-threshold samples were unavailable. An empty
+signal window did not suppress a valid background estimate or clip negative S.
+Repeated-call canvas cleanup, the loading-cut guard, signal-only curve bounds,
+and a solid sigmoid over the full outer range were also checked.
+
+On the first 100,000 local run-6077 events, using the shipped background
+[-43,-10) and signal [-36,-20) ns bounds, all eleven ToT thresholds had usable
+sigmoid and signal-window fits, and all 20 check-bootstrap replicas succeeded
+at each threshold. Baseline reduced Pearson chi-square was approximately 0.653
+for the sigmoid (14 ndf) and 1.011 for Gaussian+line (11 ndf). These are software
+and subset checks, not validation of the background beneath the peak or final
+cut choices. The default production bootstrap remains 200 replicas.
+
+## Individual-scan checks (December 4, 2026)
+
+Generated samples exercised all three axes with paired pulses per event. The
+loose-baseline yields, fits, and bootstrap errors agreed across the three scans;
+thresholds selecting identical pulses also agreed, including their errors.
+Independent direct counts checked inclusive ToT/rx boundaries, strict raw-LE
+upper bounds, and retained dt flow bins. Every dt spectrum had the same pulse
+population as its raw-LE spectrum. Invalid threshold ordering and incompatible
+loading cuts were rejected. Each scan retained its own canvases, and rerunning
+one family cleaned up only that family, including manually closed windows.
+
+A check on the first 100,000 local run-6077 events exercised all 35 default
+selections (11 ToT, 8 rx, 16 raw LE), with 20 bootstrap replicas per scan and
+79 scan canvases/PDFs. The existing ToT central estimates and bootstrap errors
+were unchanged. Both numerical fits succeeded at every selection, and the three
+loose baselines agreed. This does not establish physical fit adequacy.
+
+In particular, tightening raw LE strongly reshaped the dt background in this
+subset: the fitted retention exceeded one and the sigmoid reduced chi-square
+rose from about 0.65 at LE < 30 ns to about 37 at LE < 15 ns. This is a concrete
+model-dependence problem, not evidence for increased physical efficiency. Those
+values remain unclipped in the CSV for diagnosis. Four tight LE thresholds had
+19/20 successful bootstrap replicas, below the minimum of 20 required for an
+error estimate in this small check; their central values remain recorded, while
+error-bar graphs omit them. The default requested bootstrap is still 200.
+Review the individual spectra/model adequacy before selecting working points
+or attempting a combined-cut study.
+
+The subsequently integrated farm config update sets the run-6077 signal/count
+window to [-32,-22) ns. Its background range remains [-43,-10) ns. The earlier
+subset validation numbers above used the explicitly stated pre-update windows;
+they should not be substituted for results with the updated config.

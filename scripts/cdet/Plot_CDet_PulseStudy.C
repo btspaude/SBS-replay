@@ -11,7 +11,9 @@
 // ECal-minus-HCal ADC time, once per ECal-selected event (including zero CDet pulses):
 //   plotPulseStudyECalHCalTime("CDet_run6077_pulse_pixel_timing.conf", "coincidence");
 // ToT cut scan after loading the loose sample (see CDet_PULSE_CUT_STUDY.md):
-//   scanPulseStudyToT("CDet_run6077_pulse_pixel_timing.conf", "tot_scan");
+//   scanPulseStudyToT("CDet_run6077_pulse_pixel_timing.conf", "cut_scan");
+//   scanPulseStudyRx("CDet_run6077_pulse_pixel_timing.conf", "cut_scan");
+//   scanPulseStudyRawLE("CDet_run6077_pulse_pixel_timing.conf", "cut_scan");
 // Position/rx overlays (one visible canvas per bar):
 //   plotPulseStudyPositions("CDet_run6077_pulse_pixel_timing.conf", "positions", 19, 30);
 //   plotPulseStudyPositionCorrelations("CDet_run6077_pulse_pixel_timing.conf", "correlations", 30);
@@ -1174,76 +1176,106 @@ double PulseStudyCutChi2(TH1D* hist, TF1* model, double low, double high,
   return chi2;
 }
 
-// Gaussian plus linear background. The background parameters are its positive
-// heights at the two fit endpoints, so it stays nonnegative throughout the fit.
-// N and B share fitted data; their correlated uncertainty is obtained by bootstrap.
-bool PulseStudyFitCutSpectrum(TH1D* hist, TF1* model, double fitLow, double fitHigh,
-                             double countLow, double countHigh, double sigmaMin, double sigmaMax,
-                             int minEntries, double& observed, double& background, double& signal,
-                             double& chi2, int& ndf, TString& status)
+// Peak-shape diagnostic only: Gaussian plus nonnegative line inside the signal
+// window. Neither sideband data nor the sigmoid parameters enter this fit.
+bool PulseStudyFitSignalRegion(TH1D* hist, TF1* model, double low, double high,
+                               double sigmaMin, double sigmaMax, int minEntries,
+                               double& chi2, int& ndf, TString& status)
 {
-  const double width = hist->GetBinWidth(1);
-  const int first = int(std::llround((countLow-hist->GetXaxis()->GetXmin())/width))+1;
-  const int last = int(std::llround((countHigh-hist->GetXaxis()->GetXmin())/width));
-  observed = hist->Integral(first,last); background = signal = chi2 = NAN; ndf = 0;
-  double entries = 0., sideSum = 0., height = 0.; int occupied = 0, sideBins = 0;
+  chi2 = NAN; ndf = 0;
+  double entries = 0., height = 0., edgeSum = 0.; int occupied = 0, edgeBins = 0;
   for (int bin = 1; bin <= hist->GetNbinsX(); ++bin) {
     const double x = hist->GetBinCenter(bin), n = hist->GetBinContent(bin);
-    if (x < fitLow || x >= fitHigh) continue;
+    if (x < low || x >= high) continue;
     entries += n; occupied += n > 0.; height = std::max(height,n);
-    if (x < countLow || x >= countHigh) { sideSum += n; ++sideBins; }
+    if (x < low+.2*(high-low) || x >= high-.2*(high-low)) { edgeSum += n; ++edgeBins; }
   }
-  if (entries < minEntries || occupied <= 5 || !sideBins) { status = "insufficient_statistics"; return false; }
-  const double side = std::max(.1,sideSum/sideBins), upper = std::max(10.,100.*height);
-  model->SetParameters(std::max(1.,height-side),.5*(countLow+countHigh),std::max(sigmaMin*1.1,std::min(sigmaMax*.8,(countHigh-countLow)/6.)),side,side);
-  model->SetParLimits(0,0.,upper);
-  model->SetParLimits(1,countLow,countHigh);
+  if (entries < minEntries || occupied <= 5) { status = "insufficient_statistics"; return false; }
+  const double edge = edgeBins ? edgeSum/edgeBins : height*.2;
+  const double upper = std::max(10.,100.*height);
+  model->SetParLimits(0,0.,upper); model->SetParLimits(1,low,high);
   model->SetParLimits(2,sigmaMin,sigmaMax);
   model->SetParLimits(3,0.,upper); model->SetParLimits(4,0.,upper);
-  TFitResultPtr result = hist->Fit(model,"QSLIR0N","",fitLow,fitHigh);
-  if (!result.Get() || int(result) != 0 || result->CovMatrixStatus() < 2) {
-    status = TString::Format("fit_status_%d_cov_%d",int(result),result.Get() ? result->CovMatrixStatus() : -1); return false;
+  double bestObjective = std::numeric_limits<double>::infinity();
+  std::vector<double> best;
+  status = "fit_failed";
+  // Narrow windows can correlate width and baseline strongly. Try several
+  // signal-window-only seeds, retaining the best usable likelihood solution.
+  for (double fraction : {.25,.75}) for (double divisor : {6.,3.}) {
+    const double baseline = std::max(.1,fraction*edge);
+    model->SetParameters(std::max(1.,height-baseline),.5*(low+high),
+        std::max(sigmaMin*1.1,std::min(sigmaMax*.8,(high-low)/divisor)),baseline,baseline);
+    TFitResultPtr result = hist->Fit(model,"QSLIR0N","",low,high);
+    if (!result.Get() || int(result) != 0 || result->CovMatrixStatus() < 2 || !std::isfinite(result->MinFcnValue())) {
+      if (best.empty()) status = TString::Format("fit_status_%d_cov_%d",int(result),result.Get() ? result->CovMatrixStatus() : -1);
+      continue;
+    }
+    bool finite = true;
+    for (int par = 0; par < 5; ++par) finite = finite && std::isfinite(model->GetParameter(par));
+    const double mean = model->GetParameter(1), sigma = model->GetParameter(2);
+    if (!finite || mean <= low+1.e-4 || mean >= high-1.e-4 || sigma <= sigmaMin*1.001 || sigma >= sigmaMax*.999) {
+      if (best.empty()) status = "signal_parameter_at_bound_or_nonfinite";
+      continue;
+    }
+    if (result->MinFcnValue() < bestObjective) {
+      bestObjective = result->MinFcnValue();
+      best.assign(model->GetParameters(),model->GetParameters()+5);
+    }
   }
-  for (int p = 0; p < 5; ++p) if (!std::isfinite(model->GetParameter(p))) { status = "nonfinite_parameters"; return false; }
-  const double mean = model->GetParameter(1), sigma = model->GetParameter(2);
-  if (mean <= countLow+1.e-4 || mean >= countHigh-1.e-4 || sigma <= sigmaMin*1.001 || sigma >= sigmaMax*.999) {
-    status = "signal_parameter_at_bound"; return false;
-  }
-  const double slope = (model->GetParameter(4)-model->GetParameter(3))/(fitHigh-fitLow);
-  background = (countHigh-countLow)*(model->GetParameter(3)+slope*(.5*(countLow+countHigh)-fitLow))/width;
-  signal = observed-background;
-  chi2 = PulseStudyCutChi2(hist,model,fitLow,fitHigh,NAN,NAN,5,ndf);
-  if (!std::isfinite(background) || background < 0. || !std::isfinite(chi2) || ndf <= 0) {
-    background = signal = NAN; status = "invalid_background_or_fit"; return false;
-  }
+  if (best.empty()) return false;
+  model->SetParameters(best.data());
+  chi2 = PulseStudyCutChi2(hist,model,low,high,NAN,NAN,5,ndf);
+  if (!std::isfinite(chi2) || ndf <= 0) { status = "invalid_signal_fit"; return false; }
   status = "ok";
   return true;
 }
 
-// Secondary routine: one fixed sample, one bar, all ToT thresholds together.
-// Empty thresholds and NAN display arguments use the config; bootstrap=0 is a preview.
-void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
-                      const char* outputTag = nullptr, std::vector<double> thresholds = {},
-                      double BinWidth = NAN, double DtMin = NAN, double DtMax = NAN,
-                      int BootstrapSamples = -1)
+// One-axis scans share the event-vector reader, fits and correlated bootstrap.
+// Template-local plot storage keeps all three studies visible independently.
+enum class PulseStudyCutAxis { ToT, Rx, RawLE };
+template<PulseStudyCutAxis Axis>
+void PulseStudyScanCut(const char* configFile, const char* outputTag,
+                       std::vector<double> thresholds, double BinWidth,
+                       double DtMin, double DtMax, int BootstrapSamples)
 {
+  const bool scanToT = Axis == PulseStudyCutAxis::ToT;
+  const bool scanRx = Axis == PulseStudyCutAxis::Rx;
+  const bool scanLE = Axis == PulseStudyCutAxis::RawLE;
+  const TString key = scanToT ? "tot" : scanRx ? "rx" : "raw_le";
+  const TString prefix = scanToT ? "ToT" : scanRx ? "Rx" : "RawLE";
+  const TString routine = "scanPulseStudy"+prefix;
+  const TString unit = scanRx ? "m" : "ns";
+  const TString scanAxis = scanToT ? "ToT lower threshold (ns)" : scanRx ? "|x residual| upper limit (m)" : "Raw LE upper limit (ns)";
   TEnv config;
   if (!configFile || !configFile[0] || config.ReadFile(configFile,kEnvLocal) != 0 || config.GetValue("config.version",0) != 1) {
-    std::cerr << "[CDet ToT scan] Cannot read configuration with config.version: 1.\n"; return;
+    std::cerr << "[CDet cut scan] Cannot read configuration with config.version: 1.\n"; return;
   }
   const int run = config.GetValue("analysis.run_number",0), bar = config.GetValue("pulse_pixel_timing.control_bar",30);
   if (thresholds.empty()) {
-    std::istringstream values(config.GetValue("cut_study.tot_thresholds_ns","0 2 4 6 8 10 12 14 16 18 20"));
+    const char* thresholdKey = scanToT ? "cut_study.tot_thresholds_ns" : scanRx ? "cut_study.rx_thresholds_m" : "cut_study.le_upper_thresholds_ns";
+    const char* defaults = scanToT ? "0 2 4 6 8 10 12 14 16 18 20" : scanRx ? "1.0 0.5 0.25 0.15 0.10 0.08 0.06 0.04" : "30 29 28 27 26 25 24 23 22 21 20 19 18 17 16 15";
+    std::istringstream values(config.GetValue(thresholdKey,defaults));
     double value; while (values >> value) thresholds.push_back(value);
-    if (!values.eof()) { std::cerr << "[CDet ToT scan] Thresholds must be space-separated numbers.\n"; return; }
+    if (!values.eof()) { std::cerr << "[CDet cut scan] Thresholds must be space-separated numbers.\n"; return; }
   }
   if (std::isnan(BinWidth)) BinWidth = config.GetValue("pulse_study.dt_bin_width_ns",1.);
   if (std::isnan(DtMin)) DtMin = config.GetValue("display.ecal_cdet_dt_min",-60.);
   if (std::isnan(DtMax)) DtMax = config.GetValue("display.ecal_cdet_dt_max",0.);
+  double baselineToT = NAN;
+  std::istringstream baselineValues(config.GetValue("cut_study.tot_thresholds_ns","0 2 4 6 8 10 12 14 16 18 20"));
+  if (!(baselineValues >> baselineToT) && !scanToT) { std::cerr << "[CDet cut scan] Missing/invalid baseline ToT threshold.\n"; return; }
+  if (scanToT && !thresholds.empty()) baselineToT = thresholds.front();
+  const double LeBinWidth = config.GetValue("pulse_study.le_bin_width_ns",1.);
+  const double LeDisplayMin = config.GetValue("display.le_min",0.);
+  const double LeDisplayMax = config.GetValue("display.le_max",35.);
+  const double leBins = (LeDisplayMax-LeDisplayMin)/LeBinWidth;
   const double LeMin = config.GetValue("cut_study.le_min_ns",0.), LeMax = config.GetValue("cut_study.le_max_ns",30.);
-  const double fitLow = config.GetValue("cut_study.fit_min_ns",NAN), fitHigh = config.GetValue("cut_study.fit_max_ns",NAN);
   const double countLow = config.GetValue("cut_study.count_dt_min_ns",NAN), countHigh = config.GetValue("cut_study.count_dt_max_ns",NAN);
+  // Background bounds are the outer range; the count window is the signal
+  // region for both exclusion and the independent Gaussian-plus-line fit.
   const double bgLow = config.GetValue("cut_study.background_min_ns",NAN), bgHigh = config.GetValue("cut_study.background_max_ns",NAN);
+  if (config.Defined("cut_study.fit_min_ns") || config.Defined("cut_study.fit_max_ns"))
+    std::cout << "[CDet cut scan] Legacy cut_study.fit_min_ns/max_ns are ignored: Gaussian + line uses count_dt_min_ns/max_ns; sigmoid uses background_min_ns/max_ns excluding that window.\n";
   const double sigmaMin = config.GetValue("cut_study.sigma_min_ns",.5), sigmaMax = config.GetValue("cut_study.sigma_max_ns",8.);
   const int minEntries = config.GetValue("cut_study.min_fit_entries",100);
   if (BootstrapSamples < 0) BootstrapSamples = config.GetValue("cut_study.bootstrap_replicates",200);
@@ -1259,66 +1291,83 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
       std::isfinite(BinWidth) && BinWidth > 0 && std::isfinite(DtMin) && std::isfinite(DtMax) && DtMin < DtMax &&
       std::isfinite(LeMin) && std::isfinite(LeMax) && LeMin < LeMax &&
       std::isfinite(sigmaMin) && std::isfinite(sigmaMax) && sigmaMin > 0 && sigmaMin < sigmaMax &&
+      std::isfinite(baselineToT) && baselineToT >= 0. &&
+      std::isfinite(LeBinWidth) && LeBinWidth > 0. && std::isfinite(LeDisplayMin) && std::isfinite(LeDisplayMax) &&
+      std::isfinite(leBins) && leBins >= 1 && leBins <= 10000 &&
       minEntries > 5 && (BootstrapSamples == 0 || BootstrapSamples >= 20) && seed > 0 &&
       (!applyRx || (std::isfinite(rxMax) && rxMax > 0)) &&
       (!energyCut || (std::isfinite(emin) && (!energyMaxCut || (std::isfinite(emax) && emin < emax)))) &&
       (!timeCut || (std::isfinite(tmin) && std::isfinite(tmax) && tmin < tmax));
   for (size_t i = 0; i < thresholds.size(); ++i)
-    valid = valid && std::isfinite(thresholds[i]) && thresholds[i] >= 0 && (!i || thresholds[i] > thresholds[i-1]);
+    valid = valid && std::isfinite(thresholds[i]) && (scanToT ? thresholds[i] >= 0. : thresholds[i] > (scanLE ? LeMin : 0.)) &&
+        (!i || (scanToT ? thresholds[i] > thresholds[i-1] : thresholds[i] < thresholds[i-1]));
+  if (scanLE && !thresholds.empty()) valid = valid && std::abs(thresholds.front()-LeMax) < 1.e-9;
   const double bins = (DtMax-DtMin)/BinWidth;
   valid = valid && std::isfinite(bins) && bins >= 1 && bins <= 10000 && std::abs(bins-std::round(bins)) < 1.e-7;
-  for (double edge : {fitLow,fitHigh,countLow,countHigh,bgLow,bgHigh}) {
+  for (double edge : {countLow,countHigh,bgLow,bgHigh}) {
     const double index = (edge-DtMin)/BinWidth;
     valid = valid && std::isfinite(edge) && edge >= DtMin && edge <= DtMax && std::isfinite(index) && std::abs(index-std::round(index)) < 1.e-7;
   }
-  valid = valid && fitLow < countLow && countLow < countHigh && countHigh < fitHigh && bgLow < countLow && countHigh < bgHigh;
-  if (!valid) { std::cerr << "[CDet ToT scan] Invalid cuts/ranges. Use increasing thresholds, bin-aligned dt edges, and fit ranges spanning both sides of the counting window.\n"; return; }
+  valid = valid && bgLow < countLow && countLow < countHigh && countHigh < bgHigh && (countHigh-countLow)/BinWidth > 5 && ((countLow-bgLow)+(bgHigh-countHigh))/BinWidth > 3;
+  if (!valid) { std::cerr << "[CDet cut scan] Invalid cuts/ranges. Use increasing ToT or decreasing rx/LE limits (LE starts at cut_study.le_max_ns), valid raw-LE display bins, bin-aligned dt edges, and background bounds spanning both sides of the signal/count window (more than 5 signal bins and 3 sideband bins).\n"; return; }
   if (!pulseStudyDenominatorReady || !pulseStudyLoadedPlotCuts.known || run != pulseStudyRunNumber || vPulseID.empty()) {
-    std::cerr << "[CDet ToT scan] Load this run with the updated main macro first.\n"; return;
+    std::cerr << "[CDet cut scan] Load this run with the updated main macro first.\n"; return;
   }
   const auto& load = pulseStudyLoadedPlotCuts;
-  if (load.totMin > thresholds.front() || std::isfinite(load.totMax) || load.leMin > LeMin || load.leMax < LeMax || (applyRx && rxMax > load.rx)) {
-    std::cerr << "[CDet ToT scan] Loading already removed part of the requested sample. Reload with ToT > 0, its upper cut off, and raw LE covering the fixed study window.\n"; return;
+  const double baselineRx = applyRx ? rxMax : load.rx;
+  if (!std::isfinite(baselineRx) || baselineRx <= 0.) { std::cerr << "[CDet cut scan] Invalid recorded/baseline rx limit.\n"; return; }
+  if (scanRx && std::abs(thresholds.front()-baselineRx) > 1.e-9) {
+    std::cerr << "[CDet cut scan] Start the rx scan at the common baseline limit (cut_study.rx_max_m if enabled, otherwise the recorded loading rx limit): " << baselineRx << " m.\n"; return;
+  }
+  if (load.totMin > baselineToT || std::isfinite(load.totMax) || load.leMin > LeMin || load.leMax < LeMax || (applyRx && rxMax > load.rx)) {
+    std::cerr << "[CDet cut scan] Loading already removed part of the requested sample. Reload with ToT > 0, its upper cut off, and raw LE covering the fixed study window.\n"; return;
   }
   TString tag = outputTag && outputTag[0] ? outputTag : config.GetValue("pulse_study.output_tag","");
-  if (tag.IsNull()) tag = TString::Format("run%d_tot_scan",run);
+  if (tag.IsNull()) tag = TString::Format("run%d_cut_scan",run);
   const TString allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
-  for (int i = 0; i < tag.Length(); ++i) if (allowed.First(tag[i]) == kNPOS) { std::cerr << "[CDet ToT scan] Invalid output tag.\n"; return; }
-  const TString directory = TString::Format("%s/PusleStudy/%s",gSystem->WorkingDirectory(),tag.Data());
-  if (gSystem->AccessPathName(directory) && gSystem->mkdir(directory,true) != 0) { std::cerr << "[CDet ToT scan] Cannot create output folder.\n"; return; }
+  for (int i = 0; i < tag.Length(); ++i) if (allowed.First(tag[i]) == kNPOS) { std::cerr << "[CDet cut scan] Invalid output tag.\n"; return; }
+  const TString directory = TString::Format("%s/PusleStudy/%s",gSystem->WorkingDirectory(),tag.Data())+(scanToT ? TString("") : "/"+key+"_scan");
+  if (gSystem->AccessPathName(directory) && gSystem->mkdir(directory,true) != 0) { std::cerr << "[CDet cut scan] Cannot create output folder.\n"; return; }
   const size_t nCuts = thresholds.size(); const int nBins = int(std::llround(bins)), stride = nBins+2;
   // Preserve the nearby routines' histogram/vector architecture and repeat-call cleanup.
-  static std::vector<TH1D*> histograms;
-  static std::vector<TF1*> totals, backgrounds, sidebandLines, sidebandQuadratics, sidebandExponentials, sidebandSigmoids;
+  static std::vector<TH1D*> histograms, leHistograms;
+  static std::vector<TF1*> totals, sidebandSigmoids;
+  static std::vector<TString> spectrumCanvasNames;
   static TGraphErrors *retentionGraph = nullptr, *rejectionGraph = nullptr, *tradeoffGraph = nullptr;
-  for (const char* name : {"cPulseToTBaseline","cPulseToTRetention","cPulseToTRejection","cPulseToTTradeoff"}) delete gROOT->GetListOfCanvases()->FindObject(name);
+  // Resolve names instead of storing canvas pointers: the user may close windows.
+  for (const auto& name : spectrumCanvasNames) delete gROOT->GetListOfCanvases()->FindObject(name);
+  spectrumCanvasNames.clear();
+  for (const char* suffix : {"Baseline","Retention","Rejection","Tradeoff"}) delete gROOT->GetListOfCanvases()->FindObject("cPulse"+prefix+suffix);
   for (auto* hist : histograms) delete hist;
-  for (auto* functions : {&totals,&backgrounds,&sidebandLines,&sidebandQuadratics,&sidebandExponentials,&sidebandSigmoids}) { for (auto* f : *functions) delete f; functions->clear(); }
+  for (auto* hist : leHistograms) delete hist;
+  leHistograms.clear();
+  for (auto* functions : {&totals,&sidebandSigmoids}) { for (auto* f : *functions) delete f; functions->clear(); }
   histograms.clear(); delete retentionGraph; delete rejectionGraph; delete tradeoffGraph;
   retentionGraph = new TGraphErrors(); rejectionGraph = new TGraphErrors(); tradeoffGraph = new TGraphErrors();
-  retentionGraph->SetName("gPulseToTRetention"); rejectionGraph->SetName("gPulseToTRejection"); tradeoffGraph->SetName("gPulseToTTradeoff");
-  const TString backgroundFormula = TString::Format("[0]+([1]-[0])*(x-(%.17g))/(%.17g)",fitLow,fitHigh-fitLow);
-  const TString totalFormula = TString::Format("gaus(0)+[3]+([4]-[3])*(x-(%.17g))/(%.17g)",fitLow,fitHigh-fitLow);
+  retentionGraph->SetName("gPulse"+prefix+"Retention"); rejectionGraph->SetName("gPulse"+prefix+"Rejection"); tradeoffGraph->SetName("gPulse"+prefix+"Tradeoff");
+  const TString totalFormula = TString::Format("gaus(0)+[3]+([4]-[3])*(x-(%.17g))/(%.17g)",countLow,countHigh-countLow);
   const double center = .5*(countLow+countHigh);
-  const TString lineFormula = TString::Format("[0]+[1]*(x-(%.17g))",center);
-  const TString quadFormula = lineFormula+TString::Format("+[2]*pow(x-(%.17g),2)",center);
-  const TString expoFormula = TString::Format("exp([0]+[1]*(x-(%.17g)))",center);
+  auto sigmoidFormula = [](double* x,double* p) {
+    // Stable evaluation of A/(1+exp((t-t0)/w)).
+    const double z = (x[0]-p[1])/p[2], e = std::exp(-std::abs(z));
+    return p[0]*(z >= 0. ? e/(1.+e) : 1./(1.+e));
+  };
+  auto cutLabel = [&](size_t cut) -> TString {
+    return scanToT ? TString::Format("ToT #geq %.3g ns",thresholds[cut]) : scanRx ? TString::Format("|rx| #leq %.3g m",thresholds[cut]) : TString::Format("%.3g < raw LE < %.3g ns",LeMin,thresholds[cut]);
+  };
   for (size_t cut = 0; cut < nCuts; ++cut) {
-    auto* h = new TH1D(TString::Format("hPulseToTScan_%zu",cut), TString::Format("%s, bar %d: ToT #geq %.3g ns;Stored pulse.ecal_residual (ns);Pulses / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,thresholds[cut],BinWidth), nBins, DtMin, DtMax);
+    auto* h = new TH1D(TString::Format("hPulse%sScan_%zu",prefix.Data(),cut), TString::Format("%s, bar %d: %s;Stored pulse.ecal_residual (ns);Pulses / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,cutLabel(cut).Data(),BinWidth), nBins, DtMin, DtMax);
     h->SetDirectory(nullptr); h->SetStats(false); h->SetLineColor(kBlack); histograms.push_back(h);
-    totals.push_back(new TF1(TString::Format("fPulseToTTotal_%zu",cut),totalFormula,fitLow,fitHigh));
-    backgrounds.push_back(new TF1(TString::Format("fPulseToTBackground_%zu",cut),backgroundFormula,fitLow,fitHigh));
-    sidebandLines.push_back(new TF1(TString::Format("fPulseToTSideLine_%zu",cut),lineFormula,bgLow,bgHigh));
-    sidebandQuadratics.push_back(new TF1(TString::Format("fPulseToTSideQuad_%zu",cut),quadFormula,bgLow,bgHigh));
-    sidebandExponentials.push_back(new TF1(TString::Format("fPulseToTSideExpo_%zu",cut),expoFormula,bgLow,bgHigh));
-    sidebandSigmoids.push_back(new TF1(TString::Format("fPulseToTSideSigmoid_%zu",cut),[](double* x,double* p) {
-      // A/(1+exp((t-t0)/w)), evaluated without overflowing the exponential.
-      const double z = (x[0]-p[1])/p[2], e = std::exp(-std::abs(z));
-      return p[0]*(z >= 0. ? e/(1.+e) : 1./(1.+e));
-    },bgLow,bgHigh,3));
-    for (auto* f : {totals.back(),backgrounds.back(),sidebandLines.back(),sidebandQuadratics.back(),sidebandExponentials.back(),sidebandSigmoids.back()}) { f->AddToGlobalList(false); f->SetNpx(600); }
-    totals.back()->SetParNames("Signal height","Signal mean","Signal sigma","Background left","Background right");
-    sidebandExponentials.back()->SetParNames("Log height at count center","Slope (1/ns)");
+    // Preserve requested raw-LE bin width, extending the last display edge as needed.
+    const int nLeBins = int(std::ceil(leBins-1.e-9));
+    auto* leHist = new TH1D(TString::Format("hPulse%sRawLE_%zu",prefix.Data(),cut),
+        TString::Format("%s, bar %d: %s;Raw LE (ns);Pulses / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,cutLabel(cut).Data(),LeBinWidth),
+        nLeBins,LeDisplayMin,LeDisplayMin+nLeBins*LeBinWidth);
+    leHist->SetDirectory(nullptr); leHist->SetStats(false); leHist->SetLineColor(kBlue+1); leHist->SetLineWidth(2); leHistograms.push_back(leHist);
+    totals.push_back(new TF1(TString::Format("fPulse%sTotal_%zu",prefix.Data(),cut),totalFormula,countLow,countHigh));
+    sidebandSigmoids.push_back(new TF1(TString::Format("fPulse%sSideSigmoid_%zu",prefix.Data(),cut),sigmoidFormula,bgLow,bgHigh,3));
+    for (auto* f : {totals.back(),sidebandSigmoids.back()}) { f->AddToGlobalList(false); f->SetNpx(600); }
+    totals.back()->SetParNames("Signal height","Signal mean","Signal sigma","Local line left","Local line right");
     sidebandSigmoids.back()->SetParNames("Left plateau height","Turnover midpoint (ns)","Falloff width (ns)");
   }
   auto goodECal = [&](double e, double t) {
@@ -1336,32 +1385,36 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
     for (size_t hit = 0; hit < vPulseID[event].size(); ++hit) {
       const double id = vPulseID[event][hit], le = vPulseLe[event][hit], tot = vPulseToT[event][hit], dt = vPulseDt[event][hit];
       if (!std::isfinite(id) || id < 0 || id >= numBars*pixelsPerBar || std::floor(id) != id || int(id)/pixelsPerBar != bar ||
-          !std::isfinite(le) || !(le > LeMin && le < LeMax) || !std::isfinite(tot) || tot <= 0. || tot < thresholds.front() || !std::isfinite(dt)) continue;
-      if (applyRx && (!std::isfinite(vPulseXResiduals[event][hit]) || std::abs(vPulseXResiduals[event][hit]) > rxMax)) continue;
-      const int last = int(std::upper_bound(thresholds.begin(),thresholds.end(),tot)-thresholds.begin())-1;
+          !std::isfinite(le) || !(le > LeMin && le < LeMax) || !std::isfinite(tot) || tot <= 0. || tot < baselineToT || !std::isfinite(dt)) continue;
+      const double rx = vPulseXResiduals[event][hit];
+      if (!std::isfinite(rx) || std::abs(rx) > baselineRx) continue;
+      int last = -1;
+      for (size_t cut = 0; cut < nCuts; ++cut) {
+        const bool passes = scanToT ? tot >= thresholds[cut] : scanRx ? std::abs(rx) <= thresholds[cut] : le < thresholds[cut];
+        if (!passes) break;
+        last = int(cut);
+      }
+      if (last < 0) continue;
       thisEvent.emplace_back(last,histograms[0]->FindFixBin(dt));
-      for (int cut = 0; cut <= last; ++cut) histograms[cut]->Fill(dt);
+      for (int cut = 0; cut <= last; ++cut) { histograms[cut]->Fill(dt); leHistograms[cut]->Fill(le); }
     }
     if (!thisEvent.empty()) eventBins.push_back(std::move(thisEvent));
   }
   std::vector<double> observed(nCuts,NAN), background(nCuts,NAN), signal(nCuts,NAN), chi2(nCuts,NAN);
-  std::vector<double> lineB(nCuts,NAN), quadB(nCuts,NAN), lineChi2(nCuts,NAN), quadChi2(nCuts,NAN);
-  std::vector<double> expoB(nCuts,NAN), sigmoidB(nCuts,NAN), expoChi2(nCuts,NAN), sigmoidChi2(nCuts,NAN);
-  std::vector<int> ndf(nCuts), lineNdf(nCuts), quadNdf(nCuts), expoNdf(nCuts), sigmoidNdf(nCuts);
-  std::vector<TString> status(nCuts), lineStatus(nCuts), quadStatus(nCuts), expoStatus(nCuts), sigmoidStatus(nCuts);
-  // Fit both sidebands together, retaining empty bins in the Poisson likelihood.
-  // The peak bins are rejected, never zeroed. Separate unmasked functions draw
-  // and integrate the interpolation through the excluded window.
-  // Shapes: 1=line, 2=quadratic, 3=exponential, 4=falling sigmoid.
-  auto fitSidebands = [&](TH1D* hist, TF1* display, int shape, double& b, double& chi, int& dof, TString& why) {
+  std::vector<double> signalChi2(nCuts,NAN);
+  std::vector<int> ndf(nCuts), signalNdf(nCuts);
+  std::vector<TString> status(nCuts), signalStatus(nCuts);
+  // Both sidebands constrain a single sigmoid. Rejected signal bins never
+  // enter its likelihood, seeds, parameter bounds, or Pearson chi-square.
+  auto fitSidebands = [&](TH1D* hist, TF1* display, double& b, double& chi, int& dof, TString& why) {
     const int npar = display->GetNpar();
-    int leftBins = 0, rightBins = 0; double entries = 0., leftSum = 0., rightSum = 0., height = 0.;
+    int leftBins = 0, rightBins = 0; double entries = 0., leftSum = 0., height = 0.;
     b = chi = NAN; dof = 0;
     for (int bin = 1; bin <= nBins; ++bin) {
       const double x = hist->GetBinCenter(bin);
       if (x < bgLow || x >= bgHigh || (x >= countLow && x < countHigh)) continue;
       const double n = hist->GetBinContent(bin); entries += n; height = std::max(height,n);
-      if (x < countLow) { ++leftBins; leftSum += n; } else { ++rightBins; rightSum += n; }
+      if (x < countLow) { ++leftBins; leftSum += n; } else { ++rightBins; }
     }
     if (!leftBins || !rightBins || leftBins+rightBins <= npar || entries < minEntries) { why = "insufficient_sidebands"; return; }
     TF1 masked("pulseCutMaskedSideband",[=](double* x,double* p) {
@@ -1369,23 +1422,12 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
       return display->EvalPar(x,p);
     },bgLow,bgHigh,npar);
     masked.AddToGlobalList(false);
-    const double average = entries/(leftBins+rightBins), span = bgHigh-bgLow;
+    const double span = bgHigh-bgLow;
     const double upper = std::max(10.,100.*height), minWidth = .05*BinWidth, maxWidth = 10.*span;
+    masked.SetParLimits(0,0.,upper); masked.SetParLimits(1,bgLow,bgHigh); masked.SetParLimits(2,minWidth,maxWidth);
     std::vector<std::vector<double>> starts;
-    if (shape <= 2) {
-      starts.push_back(std::vector<double>(npar,0.)); starts.back()[0] = average;
-    } else if (shape == 3) {
-      // Centering only improves conditioning; this is the usual exp(p0+p1*t).
-      // Allow either slope sign rather than imposing a decay unsupported by data.
-      masked.SetParLimits(0,-30.,std::log(upper)); masked.SetParLimits(1,-50./span,50./span);
-      const double slope = std::log(std::max(.1,rightSum/rightBins)/std::max(.1,leftSum/leftBins)) /
-                           (.5*(countHigh+bgHigh-bgLow-countLow));
-      starts = {{std::log(average),0.}, {std::log(average),std::max(-40./span,std::min(40./span,slope))}};
-    } else {
-      masked.SetParLimits(0,0.,upper); masked.SetParLimits(1,bgLow,bgHigh); masked.SetParLimits(2,minWidth,maxWidth);
-      for (double midpoint : {countLow,center,countHigh}) for (double width : {span/20.,span/5.})
-        starts.push_back({std::max(.1,leftSum/leftBins),midpoint,width});
-    }
+    for (double midpoint : {countLow,center,countHigh}) for (double width : {span/20.,span/5.})
+      starts.push_back({std::max(.1,leftSum/leftBins),midpoint,width});
     double bestObjective = std::numeric_limits<double>::infinity();
     why = "fit_failed";
     for (const auto& start : starts) {
@@ -1399,11 +1441,9 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
       for (int p = 0; p < npar; ++p) {
         const double value = masked.GetParameter(p);
         if (!std::isfinite(value)) { usable = false; if (!std::isfinite(bestObjective)) why = "nonfinite_parameters"; }
-        if (shape >= 3) {
-          double low, high; masked.GetParLimits(p,low,high);
-          if (value <= low+1.e-5*(high-low) || value >= high-1.e-5*(high-low)) {
-            usable = false; if (!std::isfinite(bestObjective)) why = "background_parameter_at_bound";
-          }
+        double low, high; masked.GetParLimits(p,low,high);
+        if (value <= low+1.e-5*(high-low) || value >= high-1.e-5*(high-low)) {
+          usable = false; if (!std::isfinite(bestObjective)) why = "background_parameter_at_bound";
         }
       }
       if (usable && result->MinFcnValue() < bestObjective) {
@@ -1417,18 +1457,18 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
     if (!std::isfinite(b) || b < 0 || !std::isfinite(chi) || dof <= 0) { b = NAN; why = "invalid_background"; return; }
     why = "ok";
   };
+  const int firstCountBin = int(std::llround((countLow-DtMin)/BinWidth))+1;
+  const int lastCountBin = int(std::llround((countHigh-DtMin)/BinWidth));
   for (size_t cut = 0; cut < nCuts; ++cut) {
-    PulseStudyFitCutSpectrum(histograms[cut],totals[cut],fitLow,fitHigh,countLow,countHigh,sigmaMin,sigmaMax,minEntries,observed[cut],background[cut],signal[cut],chi2[cut],ndf[cut],status[cut]);
-    backgrounds[cut]->SetParameters(totals[cut]->GetParameter(3),totals[cut]->GetParameter(4));
-    fitSidebands(histograms[cut],sidebandLines[cut],1,lineB[cut],lineChi2[cut],lineNdf[cut],lineStatus[cut]);
-    fitSidebands(histograms[cut],sidebandQuadratics[cut],2,quadB[cut],quadChi2[cut],quadNdf[cut],quadStatus[cut]);
-    fitSidebands(histograms[cut],sidebandExponentials[cut],3,expoB[cut],expoChi2[cut],expoNdf[cut],expoStatus[cut]);
-    fitSidebands(histograms[cut],sidebandSigmoids[cut],4,sigmoidB[cut],sigmoidChi2[cut],sigmoidNdf[cut],sigmoidStatus[cut]);
+    observed[cut] = histograms[cut]->Integral(firstCountBin,lastCountBin);
+    fitSidebands(histograms[cut],sidebandSigmoids[cut],background[cut],chi2[cut],ndf[cut],status[cut]);
+    if (status[cut] == "ok") signal[cut] = observed[cut]-background[cut];
+    PulseStudyFitSignalRegion(histograms[cut],totals[cut],countLow,countHigh,sigmaMin,sigmaMax,minEntries,signalChi2[cut],signalNdf[cut],signalStatus[cut]);
   }
   std::vector<std::vector<double>> bootS(nCuts), bootB(nCuts), bootRetention(nCuts), bootRejection(nCuts);
   TRandom3 random(seed);
-  TH1D resampled("hPulseCutBootstrap","",nBins,DtMin,DtMax); resampled.SetDirectory(nullptr);
-  TF1 resampledFit("fPulseCutBootstrap",totalFormula,fitLow,fitHigh); resampledFit.AddToGlobalList(false);
+  TH1D resampled("hPulse"+prefix+"Bootstrap","",nBins,DtMin,DtMax); resampled.SetDirectory(nullptr);
+  TF1 resampledFit("fPulse"+prefix+"Bootstrap",sigmoidFormula,bgLow,bgHigh,3); resampledFit.AddToGlobalList(false);
   std::vector<double> counts(nCuts*stride), replicaS(nCuts), replicaB(nCuts);
   for (int replica = 0; replica < BootstrapSamples; ++replica) {
     std::fill(counts.begin(),counts.end(),0.); std::fill(replicaS.begin(),replicaS.end(),NAN); std::fill(replicaB.begin(),replicaB.end(),NAN);
@@ -1443,8 +1483,10 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
       resampled.Reset("ICES"); double entries = 0.;
       for (int bin = 0; bin < stride; ++bin) { const double n = counts[cut*stride+bin]; resampled.SetBinContent(bin,n); resampled.SetBinError(bin,std::sqrt(n)); entries += n; }
       resampled.SetEntries(entries);
-      double n, b, s, chi; int dof; TString why;
-      if (PulseStudyFitCutSpectrum(&resampled,&resampledFit,fitLow,fitHigh,countLow,countHigh,sigmaMin,sigmaMax,minEntries,n,b,s,chi,dof,why)) {
+      double b, chi; int dof; TString why;
+      fitSidebands(&resampled,&resampledFit,b,chi,dof,why);
+      if (why == "ok") {
+        const double s = resampled.Integral(firstCountBin,lastCountBin)-b;
         replicaS[cut] = s; replicaB[cut] = b; bootS[cut].push_back(s); bootB[cut].push_back(b);
       }
     }
@@ -1452,7 +1494,7 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
       if (replicaS[0] > 0 && std::isfinite(replicaS[cut])) bootRetention[cut].push_back(replicaS[cut]/replicaS[0]);
       if (replicaB[0] > 0 && std::isfinite(replicaB[cut])) bootRejection[cut].push_back(1.-replicaB[cut]/replicaB[0]);
     }
-    if ((replica+1)%20 == 0) std::cout << "[CDet ToT scan] Bootstrap " << replica+1 << '/' << BootstrapSamples << '\n';
+    if ((replica+1)%20 == 0) std::cout << "[CDet cut scan] Bootstrap " << replica+1 << '/' << BootstrapSamples << '\n';
   }
   const size_t minimumReplicas = std::max(20,int(std::ceil(.8*BootstrapSamples)));
   auto spread = [&](const std::vector<double>& values) -> double {
@@ -1475,85 +1517,117 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
     if (rejOK) { const int p = rejectionGraph->GetN(); rejectionGraph->SetPoint(p,thresholds[cut],rejection[cut]); rejectionGraph->SetPointError(p,0.,BootstrapSamples ? rejectionError[cut] : 0.); }
     if (effOK && rejOK) { const int p = tradeoffGraph->GetN(); tradeoffGraph->SetPoint(p,efficiency[cut],rejection[cut]); tradeoffGraph->SetPointError(p,BootstrapSamples ? efficiencyError[cut] : 0.,BootstrapSamples ? rejectionError[cut] : 0.); }
   }
-  std::ofstream csv((directory+"/tot_scan.csv").Data());
-  if (!csv) { std::cerr << "[CDet ToT scan] Cannot write CSV.\n"; return; }
-  csv << std::setprecision(12) << "run,bar,tot_min_ns,ecal_events,pulses_all_dt,underflow,overflow,count_dt_min_ns,count_dt_max_ns,observed,background,background_stat_error,signal,signal_stat_error,retention,retention_stat_error,rejection,rejection_stat_error,purity,signal_per_ecal_event,mean_ns,sigma_ns,pearson_chi2,ndf,reduced_chi2,fit_status,bootstrap_signal_ok,bootstrap_ratio_ok,bootstrap_requested,sideband_linear_B,sideband_linear_S,sideband_linear_reduced_chi2,sideband_linear_status,sideband_quadratic_B,sideband_quadratic_S,sideband_quadratic_reduced_chi2,sideband_quadratic_status,sideband_exponential_B,sideband_exponential_S,sideband_exponential_pearson_chi2,sideband_exponential_ndf,sideband_exponential_reduced_chi2,sideband_exponential_status,sideband_exponential_height_at_count_center,sideband_exponential_slope_per_ns,sideband_sigmoid_B,sideband_sigmoid_S,sideband_sigmoid_pearson_chi2,sideband_sigmoid_ndf,sideband_sigmoid_reduced_chi2,sideband_sigmoid_status,sideband_sigmoid_plateau_height,sideband_sigmoid_midpoint_ns,sideband_sigmoid_width_ns\n";
+  std::ofstream csv((directory+"/"+key+"_scan.csv").Data());
+  if (!csv) { std::cerr << "[CDet cut scan] Cannot write CSV.\n"; return; }
+  csv << std::setprecision(12) << "run,bar,tot_min_ns,ecal_events,pulses_all_dt,underflow,overflow,count_dt_min_ns,count_dt_max_ns,observed,background,background_stat_error,signal,signal_stat_error,retention,retention_stat_error,rejection,rejection_stat_error,purity,signal_per_ecal_event,mean_ns,sigma_ns,pearson_chi2,ndf,reduced_chi2,fit_status,bootstrap_signal_ok,bootstrap_ratio_ok,bootstrap_requested,background_model,background_min_ns,background_max_ns,sideband_sigmoid_plateau_height,sideband_sigmoid_midpoint_ns,sideband_sigmoid_width_ns,signal_fit_pearson_chi2,signal_fit_ndf,signal_fit_reduced_chi2,signal_fit_status,scan_axis,scan_threshold,rx_max_m,le_min_ns,le_max_ns,raw_le_underflow,raw_le_overflow,raw_pulse_retention\n";
   for (size_t cut = 0; cut < nCuts; ++cut) {
-    csv << run << ',' << bar << ',' << thresholds[cut] << ',' << ecalEvents << ',' << histograms[cut]->GetEntries() << ',' << histograms[cut]->GetBinContent(0) << ',' << histograms[cut]->GetBinContent(nBins+1) << ',' << countLow << ',' << countHigh << ',' << observed[cut] << ',' << background[cut] << ',' << bError[cut] << ',' << signal[cut] << ',' << sError[cut] << ',' << efficiency[cut] << ',' << efficiencyError[cut] << ',' << rejection[cut] << ',' << rejectionError[cut] << ',' << (observed[cut] > 0 ? signal[cut]/observed[cut] : NAN) << ',' << (ecalEvents > 0 ? signal[cut]/ecalEvents : NAN) << ',' << (status[cut] == "ok" ? totals[cut]->GetParameter(1) : NAN) << ',' << (status[cut] == "ok" ? totals[cut]->GetParameter(2) : NAN) << ',' << chi2[cut] << ',' << ndf[cut] << ',' << (ndf[cut] > 0 ? chi2[cut]/ndf[cut] : NAN) << ',' << status[cut] << ',' << bootS[cut].size() << ',' << bootRetention[cut].size() << ',' << BootstrapSamples << ',' << lineB[cut] << ',' << observed[cut]-lineB[cut] << ',' << (lineNdf[cut] > 0 ? lineChi2[cut]/lineNdf[cut] : NAN) << ',' << lineStatus[cut] << ',' << quadB[cut] << ',' << observed[cut]-quadB[cut] << ',' << (quadNdf[cut] > 0 ? quadChi2[cut]/quadNdf[cut] : NAN) << ',' << quadStatus[cut]
-        << ',' << expoB[cut] << ',' << observed[cut]-expoB[cut] << ',' << expoChi2[cut] << ',' << expoNdf[cut] << ',' << (expoNdf[cut] > 0 ? expoChi2[cut]/expoNdf[cut] : NAN) << ',' << expoStatus[cut]
-        << ',' << (expoStatus[cut] == "ok" ? std::exp(sidebandExponentials[cut]->GetParameter(0)) : NAN) << ',' << (expoStatus[cut] == "ok" ? sidebandExponentials[cut]->GetParameter(1) : NAN)
-        << ',' << sigmoidB[cut] << ',' << observed[cut]-sigmoidB[cut] << ',' << sigmoidChi2[cut] << ',' << sigmoidNdf[cut] << ',' << (sigmoidNdf[cut] > 0 ? sigmoidChi2[cut]/sigmoidNdf[cut] : NAN) << ',' << sigmoidStatus[cut]
-        << ',' << (sigmoidStatus[cut] == "ok" ? sidebandSigmoids[cut]->GetParameter(0) : NAN) << ',' << (sigmoidStatus[cut] == "ok" ? sidebandSigmoids[cut]->GetParameter(1) : NAN) << ',' << (sigmoidStatus[cut] == "ok" ? sidebandSigmoids[cut]->GetParameter(2) : NAN) << '\n';
+    csv << run << ',' << bar << ',' << (scanToT ? thresholds[cut] : baselineToT) << ',' << ecalEvents << ',' << histograms[cut]->GetEntries() << ',' << histograms[cut]->GetBinContent(0) << ',' << histograms[cut]->GetBinContent(nBins+1) << ',' << countLow << ',' << countHigh << ',' << observed[cut] << ',' << background[cut] << ',' << bError[cut] << ',' << signal[cut] << ',' << sError[cut] << ',' << efficiency[cut] << ',' << efficiencyError[cut] << ',' << rejection[cut] << ',' << rejectionError[cut] << ',' << (observed[cut] > 0 ? signal[cut]/observed[cut] : NAN) << ',' << (ecalEvents > 0 ? signal[cut]/ecalEvents : NAN) << ',' << (signalStatus[cut] == "ok" ? totals[cut]->GetParameter(1) : NAN) << ',' << (signalStatus[cut] == "ok" ? totals[cut]->GetParameter(2) : NAN) << ',' << chi2[cut] << ',' << ndf[cut] << ',' << (ndf[cut] > 0 ? chi2[cut]/ndf[cut] : NAN) << ',' << status[cut] << ',' << bootS[cut].size() << ',' << bootRetention[cut].size() << ',' << BootstrapSamples
+        << ",falling_sigmoid," << bgLow << ',' << bgHigh
+        << ',' << (status[cut] == "ok" ? sidebandSigmoids[cut]->GetParameter(0) : NAN) << ',' << (status[cut] == "ok" ? sidebandSigmoids[cut]->GetParameter(1) : NAN) << ',' << (status[cut] == "ok" ? sidebandSigmoids[cut]->GetParameter(2) : NAN)
+        << ',' << signalChi2[cut] << ',' << signalNdf[cut] << ',' << (signalNdf[cut] > 0 ? signalChi2[cut]/signalNdf[cut] : NAN) << ',' << signalStatus[cut] << ',' << key << ',' << thresholds[cut]
+        << ',' << (scanRx ? thresholds[cut] : baselineRx) << ',' << LeMin << ',' << (scanLE ? thresholds[cut] : LeMax)
+        << ',' << leHistograms[cut]->GetBinContent(0) << ',' << leHistograms[cut]->GetBinContent(leHistograms[cut]->GetNbinsX()+1)
+        << ',' << (histograms[0]->GetEntries() > 0. ? histograms[cut]->GetEntries()/histograms[0]->GetEntries() : NAN) << '\n';
   }
-  csv.flush(); if (!csv) { std::cerr << "[CDet ToT scan] CSV write failed.\n"; return; }
+  csv.flush(); if (!csv) { std::cerr << "[CDet cut scan] CSV write failed.\n"; return; }
   TString thresholdLabel; for (double threshold : thresholds) thresholdLabel += TString::Format(" %.12g",threshold);
   std::vector<TString> details = {
-    "Primary: Gaussian signal plus nonnegative linear background, Poisson likelihood with bin integration; all fits repeated at each threshold.",
-    TString::Format("Fit [%.12g,%.12g] ns; count [%.12g,%.12g) ns; sigma bounds %.12g..%.12g ns; minimum fit entries %d",fitLow,fitHigh,countLow,countHigh,sigmaMin,sigmaMax,minEntries),
-    TString::Format("Sideband-only pol1/pol2/exponential/falling-sigmoid diagnostics: [%.12g,%.12g] ns excluding [%.12g,%.12g) ns. Identical fitted bins; comparisons, not additional subtractions.",bgLow,bgHigh,countLow,countHigh),
-    TString::Format("Exponential: exp(p0+k*(t-%.12g)); 2 parameters, k may have either sign. Numerical bounds: -30 < p0 < log(100*max sideband height, at least 10), abs(k) < %.12g /ns.",center,50./(bgHigh-bgLow)),
-    TString::Format("Falling sigmoid: A/(1+exp((t-t0)/w)); 3 parameters. A > 0 with upper bound 100*max sideband height (at least 10), %.12g < t0 < %.12g ns, %.12g < w < %.12g ns. Multiple starts; boundary fits flagged. Alternative yields are not bootstrapped.",bgLow,bgHigh,.05*BinWidth,10.*(bgHigh-bgLow)),
-    "Compare diagnostic reduced Pearson chi2 only over their common sideband bins (ndf=bins-parameters); the primary fit covers different bins. Plateau-only data cannot establish a hidden turnover; validate right-side constraints and range dependence.",
-    "N is the observed count in the fixed dt window; B is the fitted background integral divided by bin width; S=N-B. No clipping of negative signal or out-of-range ratios.",
+    "Background/yields: falling sigmoid fitted only to sidebands. Independent Gaussian + nonnegative line fitted only in the signal/count window; its line is not subtracted. Poisson likelihood with bin integration for both fits.",
+    TString::Format("Signal fit/count/exclusion [%.12g,%.12g) ns; sigma bounds %.12g..%.12g ns; minimum fit entries %d",countLow,countHigh,sigmaMin,sigmaMax,minEntries),
+    TString::Format("Sigmoid fit [%.12g,%.12g) and [%.12g,%.12g) ns; signal bins excluded from likelihood and chi2. Solid curve inside signal window is interpolation only.",bgLow,countLow,countHigh,bgHigh),
+    TString::Format("Falling sigmoid: A/(1+exp((t-t0)/w)); 3 parameters. A > 0 with upper bound 100*max sideband height (at least 10), %.12g < t0 < %.12g ns, %.12g < w < %.12g ns. Multiple starts; boundary fits flagged. Refit sigmoid in every bootstrap replica.",bgLow,bgHigh,.05*BinWidth,10.*(bgHigh-bgLow)),
+    "Separate reduced Pearson chi2: sigmoid ndf=sideband bins-3; Gaussian+line ndf=signal bins-5. Different fitted bins, not a model ranking. A hidden turnover needs right-side constraints and range-stability checks.",
+    "CSV background_model=falling_sigmoid; fit_status/pearson_chi2/ndf/reduced_chi2 describe the sigmoid. signal_fit_* and mean_ns/sigma_ns describe the independent signal-window fit. Legacy cut_study.fit_min_ns/max_ns are ignored.",
+    "N is the observed count in the signal window; B is the sideband sigmoid integral over that window divided by bin width; S=N-B. No clipping. A failed signal-shape fit does not veto an otherwise usable sigmoid yield.",
     TString::Format("Poisson(1) event bootstrap: %d replicas, seed %d; shared weights across every threshold, entire events kept together. Errors need at least %zu valid replicas. Missing errors are NaN; such points are omitted from error-bar graphs.",BootstrapSamples,seed,minimumReplicas),
     "Bootstrap errors are statistical only. Fit/model/range dependence must be assessed separately. Pearson chi2/ndf is a diagnostic, not an automatic goodness-of-fit acceptance rule.",
     "No extra y timing correction. No dt/ellipse preselection. dt windows constrain counting/fits, not the histogram fill. No HCal timing cut.",
     TString::Format("Processed ROOT events %lld; secondary-selected ECal events %lld; bar-contributing events %zu; display [%.12g,%.12g] ns, bin width %.12g ns",pulseStudyProcessedEvents,ecalEvents,eventBins.size(),DtMin,DtMax,BinWidth),
-    "Thresholds (ns):"+thresholdLabel,
+    "Scan axis: "+key+"; thresholds ("+unit+"):"+thresholdLabel,
+    TString::Format("Loose baseline: ToT > 0 and ToT >= %.12g ns; |rx| <= %.12g m; %.12g < raw LE < %.12g ns. Vary only the named axis; efficiency is relative pulse-signal retention, S/S0.",baselineToT,baselineRx,LeMin,LeMax),
+    TString::Format("Raw-LE spectra use the same selected pulses as dt spectra, including dt underflow/overflow; no signal-window selection or background subtraction. Bin width %.12g ns; display [%.12g,%.12g] ns (last edge extended to a full bin); raw_pulse_retention is an unsubtracted all-dt count ratio.",LeBinWidth,LeDisplayMin,LeDisplayMax),
+    "LE and rx cuts may reshape dt and invalidate the sigmoid approximation. Failed fits remain unavailable; do not multiply individual efficiencies. Combined-cut studies are deferred.",
     "Exploratory study: no automatic best-cut selection, holdout validation, or absolute detector-efficiency claim. Each run has its own baseline."
   };
   for (const TString& file : pulseStudyInputFiles) details.push_back("Input ROOT file: "+file);
-  if (!PulseStudyWriteCutReport(directory+"/scanPulseStudyToT_cuts.txt","scanPulseStudyToT",configFile,config,{
+  if (!PulseStudyWriteCutReport(directory+"/"+routine+"_cuts.txt",routine,configFile,config,{
       energyCut ? PulseStudyEnergyCutLabel(emin,emax,energyMaxCut) : TString("No secondary ECal energy cut."),
       timeCut ? TString::Format("Secondary ECal time: %.12g < t < %.12g ns",tmin,tmax) : TString("No secondary ECal time cut."),
-      TString::Format("Control bar %d; finite stored dt; %.12g < raw LE < %.12g ns; finite ToT > 0 and ToT >= each scan threshold; no upper ToT bound.",bar,LeMin,LeMax),
-      applyRx ? TString::Format("Secondary finite abs(rx) <= %.12g m",rxMax) : TString("No secondary rx cut; loading rx/ry remain."),
+      TString::Format("Control bar %d; finite stored dt and rx; baseline %.12g < raw LE < %.12g ns, ToT > 0 and >= %.12g ns, abs(rx) <= %.12g m; no upper ToT bound. Scan varies only %s.",bar,LeMin,LeMax,baselineToT,baselineRx,key.Data()),
       "Other pulse_study pulse/dt/ellipse switches are not applied by this routine. ECal denominator includes zero-CDet events."
     },details)) return;
-  if (config.WriteFile(directory+"/scan_config_snapshot.conf",kEnvAll) != 0) { std::cerr << "[CDet ToT scan] Cannot save configuration snapshot.\n"; return; }
-  pulseStudyPlotSecondaryPosition = applyRx ? TString::Format("|rx| #leq %.3g m",rxMax) : "none";
-  const TString fixedTiming = PulseStudyWindow("LE",LeMin,LeMax,"ns",false)+"; "+pulseStudyPlotECalTiming;
+  if (config.WriteFile(directory+"/scan_config_snapshot.conf",kEnvAll) != 0) { std::cerr << "[CDet cut scan] Cannot save configuration snapshot.\n"; return; }
+  PulseStudyPreparePlotCuts(routine,config);
+  auto setPlotCuts = [&](size_t cut, bool dtPlot) {
+    pulseStudyPlotSecondaryPosition = TString::Format("|rx| #leq %.3g m",scanRx ? thresholds[cut] : baselineRx);
+    pulseStudyPlotSecondaryTiming = PulseStudyWindow("LE",LeMin,scanLE ? thresholds[cut] : LeMax,"ns",false)+"; "+pulseStudyPlotECalTiming+
+        TString::Format("; ToT #geq %.3g ns",scanToT ? thresholds[cut] : baselineToT);
+    if (dtPlot) pulseStudyPlotSecondaryTiming += TString::Format("; signal dt [%.3g, %.3g) ns",countLow,countHigh);
+    else pulseStudyPlotSecondaryTiming += "; no dt selection";
+  };
   auto drawSpectrum = [&](size_t cut, TCanvas* canvas, const TString& filename) {
     canvas->cd(); canvas->SetTopMargin(.10); canvas->SetLeftMargin(.12);
     auto* h = histograms[cut]; const double peakHeight = std::max(1.,h->GetBinContent(h->GetMaximumBin()));
     h->SetMinimum(0.); h->SetMaximum(peakHeight*1.9); h->Draw("HIST");
-    TLegend* legend = new TLegend(.15,.62,.76,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.024);
+    TLegend* legend = new TLegend(.15,.68,.87,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.025);
     legend->AddEntry(h,"Observed pulses","l");
+    if (signalStatus[cut] == "ok") {
+      totals[cut]->SetLineColor(kRed+1); totals[cut]->SetLineWidth(2); totals[cut]->Draw("SAME");
+      legend->AddEntry(totals[cut],TString::Format("Gaussian + line (signal only): #chi^{2}/ndf = %.2f",signalChi2[cut]/signalNdf[cut]),"l");
+    } else legend->AddEntry((TObject*)nullptr,"Signal fit: "+signalStatus[cut],"");
     if (status[cut] == "ok") {
-      totals[cut]->SetLineColor(kRed+1); totals[cut]->Draw("SAME");
-      backgrounds[cut]->SetLineColor(kBlue+1); backgrounds[cut]->SetLineStyle(2); backgrounds[cut]->Draw("SAME");
-      legend->AddEntry(totals[cut],TString::Format("Gaussian + line: #chi^{2}/ndf = %.2f",chi2[cut]/ndf[cut]),"l");
-      legend->AddEntry(backgrounds[cut],"Background from primary fit","l");
-    } else legend->AddEntry((TObject*)nullptr,"Primary fit: "+status[cut],"");
-    if (lineStatus[cut] == "ok") { sidebandLines[cut]->SetLineColor(kGreen+2); sidebandLines[cut]->SetLineStyle(7); sidebandLines[cut]->Draw("SAME"); legend->AddEntry(sidebandLines[cut],TString::Format("Wide sideband line: #chi^{2}/ndf = %.2f",lineChi2[cut]/lineNdf[cut]),"l"); }
-    else legend->AddEntry((TObject*)nullptr,"Wide sideband line unavailable; see CSV","");
-    if (quadStatus[cut] == "ok") { sidebandQuadratics[cut]->SetLineColor(kMagenta+1); sidebandQuadratics[cut]->SetLineStyle(3); sidebandQuadratics[cut]->Draw("SAME"); legend->AddEntry(sidebandQuadratics[cut],TString::Format("Wide sideband quadratic: #chi^{2}/ndf = %.2f",quadChi2[cut]/quadNdf[cut]),"l"); }
-    else legend->AddEntry((TObject*)nullptr,"Wide sideband quadratic unavailable; see CSV","");
-    if (expoStatus[cut] == "ok") { sidebandExponentials[cut]->SetLineColor(kOrange+7); sidebandExponentials[cut]->SetLineStyle(1); sidebandExponentials[cut]->SetLineWidth(2); sidebandExponentials[cut]->Draw("SAME"); legend->AddEntry(sidebandExponentials[cut],TString::Format("Sideband exponential: #chi^{2}/ndf = %.2f",expoChi2[cut]/expoNdf[cut]),"l"); }
-    else legend->AddEntry((TObject*)nullptr,"Sideband exponential unavailable; see CSV","");
-    if (sigmoidStatus[cut] == "ok") { sidebandSigmoids[cut]->SetLineColor(kCyan+2); sidebandSigmoids[cut]->SetLineStyle(1); sidebandSigmoids[cut]->SetLineWidth(2); sidebandSigmoids[cut]->Draw("SAME"); legend->AddEntry(sidebandSigmoids[cut],TString::Format("Sideband falling sigmoid: #chi^{2}/ndf = %.2f",sigmoidChi2[cut]/sigmoidNdf[cut]),"l"); }
-    else legend->AddEntry((TObject*)nullptr,"Sideband falling sigmoid unavailable; see CSV","");
+      auto* sigmoid = sidebandSigmoids[cut];
+      sigmoid->SetLineColor(kCyan+2); sigmoid->SetLineWidth(2); sigmoid->SetLineStyle(1);
+      sigmoid->Draw("SAME");
+      legend->AddEntry(sigmoid,TString::Format("Falling sigmoid (sidebands only): #chi^{2}/ndf = %.2f",chi2[cut]/ndf[cut]),"l");
+      legend->AddEntry((TObject*)nullptr,"Through signal window: interpolation, excluded from fit","");
+    } else legend->AddEntry((TObject*)nullptr,"Background fit: "+status[cut],"");
     legend->Draw();
     for (double edge : {countLow,countHigh}) { auto* line = new TLine(edge,0.,edge,peakHeight*1.05); line->SetBit(kCanDelete); line->SetLineStyle(2); line->SetLineColor(kGray+2); line->Draw(); }
-    pulseStudyPlotSecondaryTiming = fixedTiming+TString::Format("; ToT #geq %.3g ns; count dt [%.3g, %.3g) ns",thresholds[cut],countLow,countHigh);
+    setPlotCuts(cut,true);
     PulseStudySaveCanvas(canvas,filename);
   };
-  const bool wasBatch = gROOT->IsBatch(); gROOT->SetBatch(true);
+  // Keep every threshold's spectrum available, just like the summary canvases.
+  // Honor the caller's batch state; interactive ROOT gets one window per cut.
   for (size_t cut = 0; cut < nCuts; ++cut) {
-    TCanvas* canvas = new TCanvas("cPulseToTFitExport",histograms[cut]->GetTitle(),1200,742);
+    const TString name = cut == 0 ? "cPulse"+prefix+"Baseline" : TString::Format("cPulse%sSpectrum_%02zu",prefix.Data(),cut);
+    spectrumCanvasNames.push_back(name);
+    TCanvas* canvas = new TCanvas(name,histograms[cut]->GetTitle(),1200,742);
     canvas->SetCanvasSize(1200,742);
-    drawSpectrum(cut,canvas,directory+TString::Format("/bar%03d_tot_%02zu_%g_ns.pdf",bar,cut,thresholds[cut])); delete canvas;
+    const TString stem = TString::Format("/bar%03d_%s_%02zu_%g_%s",bar,key.Data(),cut,thresholds[cut],unit.Data());
+    drawSpectrum(cut,canvas,directory+stem+".pdf");
+    const TString leName = TString::Format("cPulse%sRawLE_%02zu",prefix.Data(),cut);
+    spectrumCanvasNames.push_back(leName);
+    auto* leCanvas = new TCanvas(leName,leHistograms[cut]->GetTitle(),1200,742);
+    leCanvas->SetCanvasSize(1200,742); leCanvas->SetTopMargin(.10); leCanvas->SetLeftMargin(.12);
+    auto* h = leHistograms[cut];
+    const double ymax = 1.5*std::max(1.,leHistograms[0]->GetBinContent(leHistograms[0]->GetMaximumBin()));
+    h->SetMinimum(0.); h->SetMaximum(ymax);
+    // Let the baseline copy establish the common axes, then overlay the cut.
+    // Drawing the selected histogram twice can distort ROOT's overlay axes.
+    if (cut) {
+      auto* baseline = static_cast<TH1D*>(leHistograms[0]->DrawCopy("HIST"));
+      baseline->SetTitle(h->GetTitle()); baseline->SetMinimum(0.); baseline->SetMaximum(ymax);
+      baseline->SetLineColor(kGray+2); baseline->SetLineWidth(1);
+      h->Draw("HIST SAME");
+      auto* legend = new TLegend(.15,.73,.86,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.025);
+      legend->AddEntry(baseline,"Loose baseline (observed pulses)","l");
+      legend->AddEntry(h,cutLabel(cut)+" (observed pulses)","l"); legend->Draw();
+    } else h->Draw("HIST");
+    for (double edge : {LeMin,scanLE ? thresholds[cut] : LeMax}) {
+      auto* line = new TLine(edge,0.,edge,ymax*.70); line->SetBit(kCanDelete); line->SetLineStyle(2); line->SetLineColor(kGray+2); line->Draw();
+    }
+    setPlotCuts(cut,false);
+    PulseStudySaveCanvas(leCanvas,directory+stem+"_raw_le.pdf");
   }
-  gROOT->SetBatch(wasBatch);
-  TCanvas* baselineCanvas = new TCanvas("cPulseToTBaseline",histograms[0]->GetTitle(),1200,742);
-  baselineCanvas->SetCanvasSize(1200,742); drawSpectrum(0,baselineCanvas,"");
-  pulseStudyPlotSecondaryTiming = fixedTiming+TString::Format("; ToT scan; count dt [%.3g, %.3g) ns",countLow,countHigh);
+  setPlotCuts(0,true);
+  pulseStudyPlotSecondaryTiming += "; "+key+" scan (see thresholds)";
   auto drawGraph = [&](TGraphErrors* graph, const char* name, const char* title, const char* axes, const char* filename) {
     const TString label = PulseStudyRunLabel(config,run)+TString::Format(", bar %d: ",bar)+title;
     TCanvas* canvas = new TCanvas(name,label,1200,742); canvas->SetCanvasSize(1200,742); canvas->SetTopMargin(.10); canvas->SetLeftMargin(.12);
     graph->SetTitle(label+";"+axes); graph->SetMarkerStyle(20); graph->SetMarkerColor(kBlue+1); graph->SetLineColor(kBlue+1);
     if (graph->GetN()) {
-      double low = 0., high = 1., xlow = graph == tradeoffGraph ? 0. : thresholds.front(), xhigh = graph == tradeoffGraph ? 1. : thresholds.back();
+      double low = 0., high = 1., xlow = graph == tradeoffGraph ? 0. : std::min(thresholds.front(),thresholds.back()), xhigh = graph == tradeoffGraph ? 1. : std::max(thresholds.front(),thresholds.back());
       for (int point = 0; point < graph->GetN(); ++point) {
         low = std::min(low,graph->GetPointY(point)-graph->GetErrorY(point));
         high = std::max(high,graph->GetPointY(point)+graph->GetErrorY(point));
@@ -1561,7 +1635,7 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
         xhigh = std::max(xhigh,graph->GetPointX(point)+graph->GetErrorX(point));
       }
       graph->SetMinimum(low-.04*(high-low)); graph->SetMaximum(high+.06*(high-low)); graph->Draw("AP");
-      const double padding = .04*std::max(1.,xhigh-xlow);
+      const double padding = .04*std::max(1.e-3,xhigh-xlow);
       graph->GetXaxis()->SetLimits(xlow-padding,xhigh+padding);
     }
     else { auto* text = new TPaveText(.15,.4,.85,.65,"NDC"); text->SetBit(kCanDelete); text->SetFillColor(kWhite); text->AddText("No usable estimates with the requested uncertainties; see CSV fit statuses."); text->Draw(); }
@@ -1569,11 +1643,37 @@ void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing
     note->SetNDC(); note->SetTextFont(42); note->SetTextSize(.025); note->SetBit(kCanDelete); note->Draw();
     PulseStudySaveCanvas(canvas,directory+"/"+filename);
   };
-  drawGraph(retentionGraph,"cPulseToTRetention","relative signal retention","ToT lower threshold (ns);S / S_{0}","signal_retention_vs_tot.pdf");
-  drawGraph(rejectionGraph,"cPulseToTRejection","background rejection","ToT lower threshold (ns);1 - B / B_{0}","background_rejection_vs_tot.pdf");
-  drawGraph(tradeoffGraph,"cPulseToTTradeoff","signal / background tradeoff","Signal retention S / S_{0};Background rejection 1 - B / B_{0}","background_rejection_vs_signal_retention.pdf");
-  std::cout << "[CDet ToT scan] Saved " << nCuts << " spectra, three summary PDFs, CSV, cuts and config snapshot to " << directory << '\n'
+  drawGraph(retentionGraph,"cPulse"+prefix+"Retention","relative signal retention",scanAxis+";S / S_{0}","signal_retention_vs_"+key+".pdf");
+  drawGraph(rejectionGraph,"cPulse"+prefix+"Rejection","background rejection",scanAxis+";1 - B / B_{0}","background_rejection_vs_"+key+".pdf");
+  drawGraph(tradeoffGraph,"cPulse"+prefix+"Tradeoff","signal / background tradeoff","Signal retention S / S_{0};Background rejection 1 - B / B_{0}","background_rejection_vs_signal_retention.pdf");
+  std::cout << "[CDet cut scan] Saved " << nCuts << " dt spectra and raw-LE spectra, three summary PDFs, CSV, cuts and config snapshot to " << directory << '\n'
+            << "  Kept dt and raw-LE canvases per threshold, plus three summary canvases (visible in interactive ROOT).\n"
             << "  Baseline signal " << signal[0] << ", background " << background[0] << "; estimates require background-model validation.\n";
+}
+
+// Empty thresholds use the corresponding config list. Bootstrap=0 is preview only.
+void scanPulseStudyToT(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
+                      const char* outputTag = nullptr, std::vector<double> thresholds = {},
+                      double BinWidth = NAN, double DtMin = NAN, double DtMax = NAN,
+                      int BootstrapSamples = -1)
+{
+  PulseStudyScanCut<PulseStudyCutAxis::ToT>(configFile,outputTag,thresholds,BinWidth,DtMin,DtMax,BootstrapSamples);
+}
+
+void scanPulseStudyRx(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
+                     const char* outputTag = nullptr, std::vector<double> thresholds = {},
+                     double BinWidth = NAN, double DtMin = NAN, double DtMax = NAN,
+                     int BootstrapSamples = -1)
+{
+  PulseStudyScanCut<PulseStudyCutAxis::Rx>(configFile,outputTag,thresholds,BinWidth,DtMin,DtMax,BootstrapSamples);
+}
+
+void scanPulseStudyRawLE(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf",
+                        const char* outputTag = nullptr, std::vector<double> thresholds = {},
+                        double BinWidth = NAN, double DtMin = NAN, double DtMax = NAN,
+                        int BootstrapSamples = -1)
+{
+  PulseStudyScanCut<PulseStudyCutAxis::RawLE>(configFile,outputTag,thresholds,BinWidth,DtMin,DtMax,BootstrapSamples);
 }
 
 // Interactive Gaussian + linear-background signal widths; run the main analysis first.
