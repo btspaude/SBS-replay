@@ -3,15 +3,17 @@
 ## Purpose and scope
 
 `scanPulseStudyToT()`, `scanPulseStudyRx()`, and `scanPulseStudyRawLE()` in
-`Plot_CDet_PulseStudy.C` measure relative retention of
-the CDet–ECal timing-peak excess and rejection of the background underneath that
-peak. Start with LH2 run 6077 and control bar 30. Run 5710 has separate starting
+`Plot_CDet_PulseStudy.C` compare the pulses and bar events retained or rejected
+by each cut. They also estimate relative retention of the CDet–ECal timing-peak
+excess and rejection of its fitted background. Start with LH2 run 6077 and
+control bar 30. Run 5710 has separate starting
 timing ranges and must be inspected independently.
 
-This is a pulse-level measurement conditional on the documented loading and
-secondary selections. It is not an absolute detector efficiency, an electron-ID
-efficiency, an event probability, or a rate in Hz. Multiple pulses in an event
-are counted separately. The bootstrap keeps those pulses together.
+All results are conditional on the documented loading and secondary selections.
+Fitted yields count pulses, including multiple pulses in one event; the bootstrap
+keeps those pulses together. Direct event counts count each event once. Neither
+measurement is an absolute detector efficiency, an electron-ID efficiency, or
+a rate in Hz. Signal-window candidates include background.
 
 The existing `getBarSigma()` behavior is unchanged. Its raw peak-window yield
 is a different observable and is not the efficiency reported here.
@@ -324,6 +326,106 @@ The model expectation is integrated over each bin. Reduced chi-square is a
 diagnostic, particularly approximate at low counts; it is not the minimized
 Poisson objective or an automatic model-validation criterion.
 
+## Inspecting what a cut throws away
+
+Start with `combined_cut_summary.pdf`. Its retention panel compares observed
+bar-event, window-event, and window-pulse survival with the background-subtracted
+pulse-signal ratio `S/S0`. Its rejection panel compares observed sideband-pulse
+removal with fitted background rejection `1-B/B0`. These quantities use different
+populations and denominators; they are displayed together, not averaged into a
+score. Low observed survival can accompany good signal retention when the loose
+sample contains substantial background.
+
+Fitted error bars reuse the correlated event bootstrap. With bootstrap enabled,
+points lacking a usable uncertainty are omitted from the combined graph, just
+as in the existing fitted graphs; their central values and statuses remain in
+the CSV and per-cut annotations. With bootstrap disabled, fitted central values
+are shown as a preview without uncertainties. Fitted ratios and their errors
+are not clipped to [0,1]. Inspect the corresponding spectra and reduced
+chi-square before interpreting them, and vary fit ranges to assess model bias.
+
+Use `*_retained_rejected_dt.pdf` to compare the loose baseline (gray), retained
+pulses (blue), and rejected pulses (orange). Retained plus rejected equals the
+baseline bin by bin, including underflow and overflow. The fixed signal window
+is marked. Raw-LE plots also show all three populations for non-baseline cuts.
+
+The original background fit remains visible, solid across the excluded signal
+window, with reduced chi-square. The rejected dt spectrum also receives its own
+sideband-only falling-sigmoid fit with the same exclusion and its own reduced
+chi-square. This is an independent fit to rejected data, not subtraction of two
+fitted curves. A peak among the rejected pulses is a useful warning that a cut
+may be discarding signal candidates.
+
+Each comparison also prints `S/S0`, `1-B/B0` with available statistical errors,
+and the rejected-window excess estimate next to the observed loss counts.
+
+![Run 6077 bar 30 retained and rejected dt spectra at the 6 cm x-residual cut](cut_study_assets/run6077_bar030_rx_6cm_retained_rejected.png)
+
+Original retained/rejected preview, before the combined fitted annotations were
+added, from the first 100,000 local run-6077 events, using the configured
+[-32,-22) ns signal window and [-43,-10) ns background range. The orange
+histogram contains baseline-qualified pulses with 0.06 < |rx| <= 1 m. Its
+background-like appearance and the low retained-event fraction answer different
+questions: the latter includes removal of accidental background events. This
+subset is an illustration, not a full-run efficiency measurement.
+
+![Observed and fitted cut-study summary for the run 6077 x-residual scan](cut_study_assets/run6077_bar030_rx_combined_summary.png)
+
+The combined preview uses the same events and 20 bootstrap replicas for a smoke
+test (production default: 200). At 6 cm, observed bar-event retention is 669/3922
+(17.1%), while fitted pulse-signal retention is 0.858 ± 0.128, statistical only.
+The difference illustrates the background contribution to observed counts;
+it does not validate the model or measure absolute bar efficiency.
+
+The CSV records exact sample counts and fractions:
+
+| Quantity | Definition |
+| --- | --- |
+| `baseline_pulses_all_dt`, `rejected_pulses_all_dt` | All baseline/rejected pulses, including dt flow bins; retained count is `pulses_all_dt`. |
+| `baseline_window_pulses`, `rejected_window_pulses`, `window_pulse_retention` | Counts in the fixed signal window and retained/baseline fraction; retained count is `observed`. |
+| `baseline_bar_events`, `retained_bar_events`, `lost_bar_events`, `bar_event_retention` | Events with any qualifying bar pulse; an event is lost only when every baseline pulse is rejected. |
+| `baseline_window_events`, `retained_window_events`, `lost_window_events`, `window_event_retention` | Events with any pulse in the fixed window; an event is lost from this sample when its last window pulse is rejected, even if another bar pulse survives. |
+| `events_with_rejected_pulses` | Events losing at least one pulse, including partially retained events; distinct from lost bar events. |
+| `baseline_sideband_pulses`, `retained_sideband_pulses`, `rejected_sideband_pulses`, `observed_sideband_rejection` | Observed counts inside the background-fit range but outside the signal window, and rejected/baseline fraction. |
+
+`observed_cut_survival.pdf` compares the event and window-pulse retention
+fractions with observed sideband rejection. These describe this sample without
+fitting or bootstrapping, so no uncertainty bars are shown. A zero denominator
+produces an unavailable fraction, not zero efficiency. Sideband rejection is a
+proxy for background removal; window retention includes background. Prefer cuts
+that remove substantial sideband population while preserving window events and
+avoiding a visible rejected peak, then validate on independent data. There is
+no automatic best-cut score.
+
+`rejected_background` is the rejected-spectrum sigmoid integral in the window;
+`rejected_window_excess` is the rejected window count minus that integral. These
+are model-dependent pulse diagnostics, not counts of genuine lost events.
+Their central estimates have no bootstrap uncertainty. Inspect
+`rejected_reduced_chi2`, `rejected_fit_status`, and the spectrum before using
+them; numerical fit success does not establish a valid background shape. An
+empty rejected sample has zero counts/excess and no fit; failed or insufficient
+fits give unavailable estimates. The existing fitted retention and bootstrap
+results remain available separately and in the combined summary.
+
+### Future detector and bar efficiency measurement
+
+The current scans start with events already contributing a baseline bar pulse,
+so they cannot measure failures to produce that pulse. A detector-wide fraction
+of selected ECal events with at least one accepted CDet hit would be a conditional
+coincidence fraction. Interpreting it as detection efficiency additionally needs
+a denominator expected to traverse active CDet acceptance and an assessment of
+accidental matches and upstream selection bias.
+
+For a bar, a useful prospective denominator is independently selected events
+whose reconstructed trajectory is predicted to cross that bar, including events
+with zero CDet hits. The numerator requires an accepted, matched response in the
+bar. The spatial matching tolerance should follow bar geometry, alignment, and
+projection resolution, with edge/tolerance variations studied. An ECal-position
+projection could be investigated as a proxy if no independent track is available;
+its reliability would need validation. Also define whether one readout end or a
+two-ended coincidence constitutes a detected bar hit. No absolute-efficiency
+measurement or detector-wide cut combination is implemented by this update.
+
 ## Outputs and validation
 
 The ToT scan saves under `PusleStudy/<tag>/`; rx and raw-LE scans use
@@ -332,7 +434,9 @@ therefore keeps all three studies together without replacing their outputs.
 Each scan saves:
 
 - One dt PDF per threshold, with the sigmoid and signal-window fits, plus a
-  corresponding `*_raw_le.pdf` for exactly the same selected pulses.
+  corresponding `*_raw_le.pdf` and `*_retained_rejected_dt.pdf`.
+- `observed_cut_survival.pdf` with direct sample fractions.
+- `combined_cut_summary.pdf` comparing observed counts with fitted yields.
 - `signal_retention_vs_<axis>.pdf`.
 - `background_rejection_vs_<axis>.pdf`.
 - `background_rejection_vs_signal_retention.pdf`.
@@ -349,9 +453,10 @@ Each scan saves:
 - `scan_config_snapshot.conf`: the configuration read for that scan; explicit
   display/threshold/bootstrap argument overrides are recorded in the cut report.
 
-Every threshold has separate dt and raw-LE canvases and saved PDFs. The dt
-canvas shows both fit-quality labels. All spectra and three summary canvases per
-scan remain open in interactive ROOT: 25 for ToT, 19 for rx, and 35 for raw LE
+Every threshold has separate retained dt, retained/rejected dt, and raw-LE
+canvases and saved PDFs. The retained dt canvas shows both fit-quality labels.
+All spectra and five summary canvases per
+scan remain open in interactive ROOT: 38 for ToT, 29 for rx, and 53 for raw LE
 with the default grids. The families have separate names and storage, so running
 one does not close another. Repeating a family replaces only its own canvases,
 including stale thresholds if its list changes. Batch ROOT remains batch.
@@ -475,3 +580,37 @@ The subsequently integrated farm config update sets the run-6077 signal/count
 window to [-32,-22) ns. Its background range remains [-43,-10) ns. The earlier
 subset validation numbers above used the explicitly stated pre-update windows;
 they should not be substituted for results with the updated config.
+
+## Retained/rejected accounting checks (December 7, 2026)
+
+Synthetic multi-pulse events checked partial rejection, complete bar-event loss,
+and loss of the last signal-window pulse while a sideband pulse survived.
+Independent event counting agreed for all three scan axes, including exact cut
+and signal-window boundaries. Retained and rejected dt histograms summed to the
+baseline in every bin, including flow bins; rejected counting errors used the
+rejected count rather than independent-baseline subtraction errors. Repeated
+calls and user-closed canvases were also exercised.
+
+The first 100,000 local run-6077 events exercised all 35 default selections and
+117 scan canvases with 20 bootstrap replicas. Existing retained fitted yields,
+fit quality, and bootstrap errors agreed with the preceding implementation.
+All defined observed fractions remained between zero and one. Representative
+6 cm rx and 15 ns raw-LE plots were inspected. This is implementation validation,
+not validation of a background model or a recommended physics cut.
+
+## Combined-summary checks (December 7, 2026)
+
+The subsequent combined-summary update was checked on all 35 default cuts
+with 20 bootstrap replicas and 120 open scan canvases. Combined fitted points
+and error bars exactly matched their existing standalone graphs; all CSV fields
+matched the preceding retained/rejected implementation. Synthetic mixed-pulse,
+boundary, empty-selection, and repeat-cleanup checks passed. Both rx and raw-LE
+combined summaries and the revised per-cut annotation layout were inspected.
+The raw-LE summary deliberately exposes fitted retention above one rather than
+clipping model failures into a physical-looking range.
+
+## User observations (December 4, 2026)
+
+- With the x-residual cut `|rx| <= 0.06 m` (6 cm), the raw-LE peak appears
+  near **10.5 ns**. This is the user's approximate visual estimate, not a
+  fitted peak position.

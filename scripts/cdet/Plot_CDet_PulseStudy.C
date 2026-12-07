@@ -1330,8 +1330,8 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   if (gSystem->AccessPathName(directory) && gSystem->mkdir(directory,true) != 0) { std::cerr << "[CDet cut scan] Cannot create output folder.\n"; return; }
   const size_t nCuts = thresholds.size(); const int nBins = int(std::llround(bins)), stride = nBins+2;
   // Preserve the nearby routines' histogram/vector architecture and repeat-call cleanup.
-  static std::vector<TH1D*> histograms, leHistograms;
-  static std::vector<TF1*> totals, sidebandSigmoids;
+  static std::vector<TH1D*> histograms, leHistograms, rejectedHistograms, rejectedLeHistograms;
+  static std::vector<TF1*> totals, sidebandSigmoids, rejectedSigmoids;
   static std::vector<TString> spectrumCanvasNames;
   static TGraphErrors *retentionGraph = nullptr, *rejectionGraph = nullptr, *tradeoffGraph = nullptr;
   // Resolve names instead of storing canvas pointers: the user may close windows.
@@ -1341,7 +1341,10 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   for (auto* hist : histograms) delete hist;
   for (auto* hist : leHistograms) delete hist;
   leHistograms.clear();
-  for (auto* functions : {&totals,&sidebandSigmoids}) { for (auto* f : *functions) delete f; functions->clear(); }
+  for (auto* hist : rejectedHistograms) delete hist;
+  for (auto* hist : rejectedLeHistograms) delete hist;
+  rejectedHistograms.clear(); rejectedLeHistograms.clear();
+  for (auto* functions : {&totals,&sidebandSigmoids,&rejectedSigmoids}) { for (auto* f : *functions) delete f; functions->clear(); }
   histograms.clear(); delete retentionGraph; delete rejectionGraph; delete tradeoffGraph;
   retentionGraph = new TGraphErrors(); rejectionGraph = new TGraphErrors(); tradeoffGraph = new TGraphErrors();
   retentionGraph->SetName("gPulse"+prefix+"Retention"); rejectionGraph->SetName("gPulse"+prefix+"Rejection"); tradeoffGraph->SetName("gPulse"+prefix+"Tradeoff");
@@ -1364,9 +1367,14 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
         TString::Format("%s, bar %d: %s;Raw LE (ns);Pulses / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,cutLabel(cut).Data(),LeBinWidth),
         nLeBins,LeDisplayMin,LeDisplayMin+nLeBins*LeBinWidth);
     leHist->SetDirectory(nullptr); leHist->SetStats(false); leHist->SetLineColor(kBlue+1); leHist->SetLineWidth(2); leHistograms.push_back(leHist);
+    auto* rejected = static_cast<TH1D*>(h->Clone(TString::Format("hPulse%sRejected_%zu",prefix.Data(),cut)));
+    rejected->SetDirectory(nullptr); rejected->SetLineColor(kOrange+7); rejected->SetLineWidth(2); rejectedHistograms.push_back(rejected);
+    auto* rejectedLE = static_cast<TH1D*>(leHist->Clone(TString::Format("hPulse%sRejectedRawLE_%zu",prefix.Data(),cut)));
+    rejectedLE->SetDirectory(nullptr); rejectedLE->SetLineColor(kOrange+7); rejectedLE->SetLineWidth(2); rejectedLeHistograms.push_back(rejectedLE);
+    rejectedSigmoids.push_back(new TF1(TString::Format("fPulse%sRejectedSigmoid_%zu",prefix.Data(),cut),sigmoidFormula,bgLow,bgHigh,3));
     totals.push_back(new TF1(TString::Format("fPulse%sTotal_%zu",prefix.Data(),cut),totalFormula,countLow,countHigh));
     sidebandSigmoids.push_back(new TF1(TString::Format("fPulse%sSideSigmoid_%zu",prefix.Data(),cut),sigmoidFormula,bgLow,bgHigh,3));
-    for (auto* f : {totals.back(),sidebandSigmoids.back()}) { f->AddToGlobalList(false); f->SetNpx(600); }
+    for (auto* f : {totals.back(),sidebandSigmoids.back(),rejectedSigmoids.back()}) { f->AddToGlobalList(false); f->SetNpx(600); }
     totals.back()->SetParNames("Signal height","Signal mean","Signal sigma","Local line left","Local line right");
     sidebandSigmoids.back()->SetParNames("Left plateau height","Turnover midpoint (ns)","Falloff width (ns)");
   }
@@ -1379,9 +1387,11 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   // Store each event's (last passing threshold, histogram bin). All its pulses
   // receive one common bootstrap weight; category sums make nested scans fast.
   std::vector<std::vector<std::pair<int,int>>> eventBins;
+  std::vector<Long64_t> retainedBarEvents(nCuts,0), retainedWindowEvents(nCuts,0), eventsWithRejectedPulses(nCuts,0);
   for (size_t event = 0; event < vPulseID.size(); ++event) {
     if (!goodECal(vECalE[event],vECalAdcTime[event])) continue;
     std::vector<std::pair<int,int>> thisEvent;
+    int lastEventCut = -1, lastWindowCut = -1, firstRejectedAfter = int(nCuts);
     for (size_t hit = 0; hit < vPulseID[event].size(); ++hit) {
       const double id = vPulseID[event][hit], le = vPulseLe[event][hit], tot = vPulseToT[event][hit], dt = vPulseDt[event][hit];
       if (!std::isfinite(id) || id < 0 || id >= numBars*pixelsPerBar || std::floor(id) != id || int(id)/pixelsPerBar != bar ||
@@ -1396,10 +1406,38 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
       }
       if (last < 0) continue;
       thisEvent.emplace_back(last,histograms[0]->FindFixBin(dt));
+      lastEventCut = std::max(lastEventCut,last);
+      firstRejectedAfter = std::min(firstRejectedAfter,last);
+      if (dt >= countLow && dt < countHigh) lastWindowCut = std::max(lastWindowCut,last);
       for (int cut = 0; cut <= last; ++cut) { histograms[cut]->Fill(dt); leHistograms[cut]->Fill(le); }
     }
-    if (!thisEvent.empty()) eventBins.push_back(std::move(thisEvent));
+    if (!thisEvent.empty()) {
+      for (size_t cut = 0; cut < nCuts; ++cut) {
+        retainedBarEvents[cut] += int(cut) <= lastEventCut;
+        retainedWindowEvents[cut] += int(cut) <= lastWindowCut;
+        eventsWithRejectedPulses[cut] += int(cut) > firstRejectedAfter;
+      }
+      eventBins.push_back(std::move(thisEvent));
+    }
   }
+  // The rejected population is the exact complement within the loose sample.
+  // Set Poisson counting errors directly: baseline and retained are correlated,
+  // so generic histogram subtraction would assign the wrong sum-of-errors.
+  auto fillRejected = [](TH1D* out, TH1D* baseline, TH1D* retained) {
+    out->Reset("ICES");
+    for (int bin = 0; bin <= out->GetNbinsX()+1; ++bin) {
+      const double n = baseline->GetBinContent(bin)-retained->GetBinContent(bin);
+      out->SetBinContent(bin,n); out->SetBinError(bin,std::sqrt(n));
+    }
+    out->SetEntries(baseline->GetEntries()-retained->GetEntries());
+  };
+  for (size_t cut = 0; cut < nCuts; ++cut) {
+    fillRejected(rejectedHistograms[cut],histograms[0],histograms[cut]);
+    fillRejected(rejectedLeHistograms[cut],leHistograms[0],leHistograms[cut]);
+  }
+  std::vector<double> rejectedBackground(nCuts,NAN), rejectedExcess(nCuts,NAN), rejectedChi2(nCuts,NAN), rejectedObserved(nCuts,0.), sidebandPulses(nCuts,0.);
+  std::vector<int> rejectedNdf(nCuts,0);
+  std::vector<TString> rejectedStatus(nCuts);
   std::vector<double> observed(nCuts,NAN), background(nCuts,NAN), signal(nCuts,NAN), chi2(nCuts,NAN);
   std::vector<double> signalChi2(nCuts,NAN);
   std::vector<int> ndf(nCuts), signalNdf(nCuts);
@@ -1464,7 +1502,20 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     fitSidebands(histograms[cut],sidebandSigmoids[cut],background[cut],chi2[cut],ndf[cut],status[cut]);
     if (status[cut] == "ok") signal[cut] = observed[cut]-background[cut];
     PulseStudyFitSignalRegion(histograms[cut],totals[cut],countLow,countHigh,sigmaMin,sigmaMax,minEntries,signalChi2[cut],signalNdf[cut],signalStatus[cut]);
+    rejectedObserved[cut] = rejectedHistograms[cut]->Integral(firstCountBin,lastCountBin);
+    for (int bin = 1; bin <= nBins; ++bin) {
+      const double x = histograms[cut]->GetBinCenter(bin);
+      if (x >= bgLow && x < bgHigh && !(x >= countLow && x < countHigh)) sidebandPulses[cut] += histograms[cut]->GetBinContent(bin);
+    }
+    if (rejectedHistograms[cut]->GetEntries() == 0.) {
+      rejectedStatus[cut] = "no_rejected_pulses";
+      rejectedBackground[cut] = rejectedExcess[cut] = 0.;
+    } else {
+      fitSidebands(rejectedHistograms[cut],rejectedSigmoids[cut],rejectedBackground[cut],rejectedChi2[cut],rejectedNdf[cut],rejectedStatus[cut]);
+      if (rejectedStatus[cut] == "ok") rejectedExcess[cut] = rejectedObserved[cut]-rejectedBackground[cut];
+    }
   }
+  auto observedFraction = [](double kept, double baseline) { return baseline > 0. ? kept/baseline : NAN; };
   std::vector<std::vector<double>> bootS(nCuts), bootB(nCuts), bootRetention(nCuts), bootRejection(nCuts);
   TRandom3 random(seed);
   TH1D resampled("hPulse"+prefix+"Bootstrap","",nBins,DtMin,DtMax); resampled.SetDirectory(nullptr);
@@ -1519,7 +1570,7 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   }
   std::ofstream csv((directory+"/"+key+"_scan.csv").Data());
   if (!csv) { std::cerr << "[CDet cut scan] Cannot write CSV.\n"; return; }
-  csv << std::setprecision(12) << "run,bar,tot_min_ns,ecal_events,pulses_all_dt,underflow,overflow,count_dt_min_ns,count_dt_max_ns,observed,background,background_stat_error,signal,signal_stat_error,retention,retention_stat_error,rejection,rejection_stat_error,purity,signal_per_ecal_event,mean_ns,sigma_ns,pearson_chi2,ndf,reduced_chi2,fit_status,bootstrap_signal_ok,bootstrap_ratio_ok,bootstrap_requested,background_model,background_min_ns,background_max_ns,sideband_sigmoid_plateau_height,sideband_sigmoid_midpoint_ns,sideband_sigmoid_width_ns,signal_fit_pearson_chi2,signal_fit_ndf,signal_fit_reduced_chi2,signal_fit_status,scan_axis,scan_threshold,rx_max_m,le_min_ns,le_max_ns,raw_le_underflow,raw_le_overflow,raw_pulse_retention\n";
+  csv << std::setprecision(12) << "run,bar,tot_min_ns,ecal_events,pulses_all_dt,underflow,overflow,count_dt_min_ns,count_dt_max_ns,observed,background,background_stat_error,signal,signal_stat_error,retention,retention_stat_error,rejection,rejection_stat_error,purity,signal_per_ecal_event,mean_ns,sigma_ns,pearson_chi2,ndf,reduced_chi2,fit_status,bootstrap_signal_ok,bootstrap_ratio_ok,bootstrap_requested,background_model,background_min_ns,background_max_ns,sideband_sigmoid_plateau_height,sideband_sigmoid_midpoint_ns,sideband_sigmoid_width_ns,signal_fit_pearson_chi2,signal_fit_ndf,signal_fit_reduced_chi2,signal_fit_status,scan_axis,scan_threshold,rx_max_m,le_min_ns,le_max_ns,raw_le_underflow,raw_le_overflow,raw_pulse_retention,baseline_pulses_all_dt,rejected_pulses_all_dt,baseline_window_pulses,rejected_window_pulses,window_pulse_retention,baseline_bar_events,retained_bar_events,lost_bar_events,bar_event_retention,baseline_window_events,retained_window_events,lost_window_events,window_event_retention,events_with_rejected_pulses,baseline_sideband_pulses,retained_sideband_pulses,rejected_sideband_pulses,observed_sideband_rejection,rejected_underflow,rejected_overflow,rejected_background,rejected_window_excess,rejected_pearson_chi2,rejected_ndf,rejected_reduced_chi2,rejected_fit_status\n";
   for (size_t cut = 0; cut < nCuts; ++cut) {
     csv << run << ',' << bar << ',' << (scanToT ? thresholds[cut] : baselineToT) << ',' << ecalEvents << ',' << histograms[cut]->GetEntries() << ',' << histograms[cut]->GetBinContent(0) << ',' << histograms[cut]->GetBinContent(nBins+1) << ',' << countLow << ',' << countHigh << ',' << observed[cut] << ',' << background[cut] << ',' << bError[cut] << ',' << signal[cut] << ',' << sError[cut] << ',' << efficiency[cut] << ',' << efficiencyError[cut] << ',' << rejection[cut] << ',' << rejectionError[cut] << ',' << (observed[cut] > 0 ? signal[cut]/observed[cut] : NAN) << ',' << (ecalEvents > 0 ? signal[cut]/ecalEvents : NAN) << ',' << (signalStatus[cut] == "ok" ? totals[cut]->GetParameter(1) : NAN) << ',' << (signalStatus[cut] == "ok" ? totals[cut]->GetParameter(2) : NAN) << ',' << chi2[cut] << ',' << ndf[cut] << ',' << (ndf[cut] > 0 ? chi2[cut]/ndf[cut] : NAN) << ',' << status[cut] << ',' << bootS[cut].size() << ',' << bootRetention[cut].size() << ',' << BootstrapSamples
         << ",falling_sigmoid," << bgLow << ',' << bgHigh
@@ -1527,7 +1578,15 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
         << ',' << signalChi2[cut] << ',' << signalNdf[cut] << ',' << (signalNdf[cut] > 0 ? signalChi2[cut]/signalNdf[cut] : NAN) << ',' << signalStatus[cut] << ',' << key << ',' << thresholds[cut]
         << ',' << (scanRx ? thresholds[cut] : baselineRx) << ',' << LeMin << ',' << (scanLE ? thresholds[cut] : LeMax)
         << ',' << leHistograms[cut]->GetBinContent(0) << ',' << leHistograms[cut]->GetBinContent(leHistograms[cut]->GetNbinsX()+1)
-        << ',' << (histograms[0]->GetEntries() > 0. ? histograms[cut]->GetEntries()/histograms[0]->GetEntries() : NAN) << '\n';
+        << ',' << observedFraction(histograms[cut]->GetEntries(),histograms[0]->GetEntries())
+        << ',' << histograms[0]->GetEntries() << ',' << rejectedHistograms[cut]->GetEntries()
+        << ',' << observed[0] << ',' << rejectedObserved[cut] << ',' << observedFraction(observed[cut],observed[0])
+        << ',' << retainedBarEvents[0] << ',' << retainedBarEvents[cut] << ',' << retainedBarEvents[0]-retainedBarEvents[cut] << ',' << observedFraction(retainedBarEvents[cut],retainedBarEvents[0])
+        << ',' << retainedWindowEvents[0] << ',' << retainedWindowEvents[cut] << ',' << retainedWindowEvents[0]-retainedWindowEvents[cut] << ',' << observedFraction(retainedWindowEvents[cut],retainedWindowEvents[0])
+        << ',' << eventsWithRejectedPulses[cut]
+        << ',' << sidebandPulses[0] << ',' << sidebandPulses[cut] << ',' << sidebandPulses[0]-sidebandPulses[cut] << ',' << observedFraction(sidebandPulses[0]-sidebandPulses[cut],sidebandPulses[0])
+        << ',' << rejectedHistograms[cut]->GetBinContent(0) << ',' << rejectedHistograms[cut]->GetBinContent(nBins+1)
+        << ',' << rejectedBackground[cut] << ',' << rejectedExcess[cut] << ',' << rejectedChi2[cut] << ',' << rejectedNdf[cut] << ',' << (rejectedNdf[cut] > 0 ? rejectedChi2[cut]/rejectedNdf[cut] : NAN) << ',' << rejectedStatus[cut] << '\n';
   }
   csv.flush(); if (!csv) { std::cerr << "[CDet cut scan] CSV write failed.\n"; return; }
   TString thresholdLabel; for (double threshold : thresholds) thresholdLabel += TString::Format(" %.12g",threshold);
@@ -1547,6 +1606,11 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     TString::Format("Loose baseline: ToT > 0 and ToT >= %.12g ns; |rx| <= %.12g m; %.12g < raw LE < %.12g ns. Vary only the named axis; efficiency is relative pulse-signal retention, S/S0.",baselineToT,baselineRx,LeMin,LeMax),
     TString::Format("Raw-LE spectra use the same selected pulses as dt spectra, including dt underflow/overflow; no signal-window selection or background subtraction. Bin width %.12g ns; display [%.12g,%.12g] ns (last edge extended to a full bin); raw_pulse_retention is an unsubtracted all-dt count ratio.",LeBinWidth,LeDisplayMin,LeDisplayMax),
     "LE and rx cuts may reshape dt and invalidate the sigmoid approximation. Failed fits remain unavailable; do not multiply individual efficiencies. Combined-cut studies are deferred.",
+    "Observed accounting: retained+rejected pulses equals the same loose baseline, including flow bins. Each event is counted once: retained if any qualifying bar pulse survives; lost only if none survive. Window events separately require any pulse in the fixed signal window, so their denominator is baseline window events, not all bar events.",
+    "events_with_rejected_pulses includes partially retained events; it is not lost_bar_events. Signal-window candidates include background and are not truth-tagged signal. Sideband rejection is an observed-count proxy, not fitted background rejection.",
+    "Rejected dt spectra receive their own sideband-only sigmoid fit with the same signal exclusion. rejected_window_excess=N_rejected_window-B_rejected_window is a model-dependent pulse diagnostic, not a count of genuine lost events; no statistical error is estimated for this diagnostic. Empty rejected samples have exactly zero counts/excess with no fit. Insufficient/failed fits stay unavailable. No subtraction of two fitted curves is used.",
+    "Observed survival fractions describe this sample without model fits or bootstrap; no uncertainty bars or absolute detector-efficiency interpretation. Existing fitted retention/rejection and bootstrap outputs remain available as separate diagnostics.",
+    "combined_cut_summary.pdf compares observed event/window-pulse retention with fitted S/S0, and observed sideband rejection with fitted 1-B/B0. These have different populations/denominators; they are not averaged into a score. Fitted error bars use the existing event bootstrap; unavailable-error points are omitted when bootstrap is requested. Values outside [0,1] remain visible as model diagnostics. Per-cut retained/rejected plots report both methods; rejected excess has no uncertainty estimate.",
     "Exploratory study: no automatic best-cut selection, holdout validation, or absolute detector-efficiency claim. Each run has its own baseline."
   };
   for (const TString& file : pulseStudyInputFiles) details.push_back("Input ROOT file: "+file);
@@ -1596,6 +1660,46 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     canvas->SetCanvasSize(1200,742);
     const TString stem = TString::Format("/bar%03d_%s_%02zu_%g_%s",bar,key.Data(),cut,thresholds[cut],unit.Data());
     drawSpectrum(cut,canvas,directory+stem+".pdf");
+    const TString compareName = TString::Format("cPulse%sRetainedRejected_%02zu",prefix.Data(),cut);
+    spectrumCanvasNames.push_back(compareName);
+    auto* compareCanvas = new TCanvas(compareName,cutLabel(cut)+": retained and rejected",1200,850);
+    compareCanvas->SetCanvasSize(1200,850); compareCanvas->SetTopMargin(.10); compareCanvas->SetLeftMargin(.12);
+    auto* baseline = static_cast<TH1D*>(histograms[0]->DrawCopy("HIST"));
+    baseline->SetTitle(TString::Format("%s, bar %d: %s;Stored pulse.ecal_residual (ns);Pulses / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,cutLabel(cut).Data(),BinWidth));
+    const double peak = std::max(1.,histograms[0]->GetBinContent(histograms[0]->GetMaximumBin()));
+    baseline->SetMinimum(0.); baseline->SetMaximum(2.4*peak); baseline->SetLineColor(kGray+2);
+    auto* retained = static_cast<TH1D*>(histograms[cut]->DrawCopy("HIST SAME"));
+    retained->SetLineColor(kBlue+1); retained->SetLineWidth(2);
+    rejectedHistograms[cut]->Draw("HIST SAME");
+    auto* comparisonLegend = new TLegend(.15,.72,.90,.89);
+    comparisonLegend->SetBit(kCanDelete); comparisonLegend->SetBorderSize(0); comparisonLegend->SetTextSize(.022);
+    comparisonLegend->AddEntry(baseline,"Loose baseline","l");
+    comparisonLegend->AddEntry(retained,"Retained pulses","l");
+    comparisonLegend->AddEntry(rejectedHistograms[cut],"Rejected pulses (baseline minus retained)","l");
+    if (status[cut] == "ok") {
+      auto* fit = sidebandSigmoids[cut]->DrawCopy("SAME");
+      comparisonLegend->AddEntry(fit,TString::Format("Retained sigmoid: #chi^{2}/ndf = %.2f",chi2[cut]/ndf[cut]),"l");
+    } else comparisonLegend->AddEntry((TObject*)nullptr,"Retained sigmoid: "+status[cut],"");
+    if (rejectedStatus[cut] == "ok") {
+      rejectedSigmoids[cut]->SetLineColor(kMagenta+1); rejectedSigmoids[cut]->SetLineWidth(2); rejectedSigmoids[cut]->SetLineStyle(1);
+      rejectedSigmoids[cut]->Draw("SAME");
+      comparisonLegend->AddEntry(rejectedSigmoids[cut],TString::Format("Rejected sigmoid: #chi^{2}/ndf = %.2f",rejectedChi2[cut]/rejectedNdf[cut]),"l");
+    } else comparisonLegend->AddEntry((TObject*)nullptr,"Rejected sigmoid: "+rejectedStatus[cut],"");
+    comparisonLegend->Draw();
+    auto* countLabel = new TPaveText(.15,.52,.90,.71,"NDC");
+    countLabel->SetBit(kCanDelete); countLabel->SetFillColor(kWhite); countLabel->SetBorderSize(0); countLabel->SetTextAlign(12); countLabel->SetTextSize(.021);
+    countLabel->AddText(TString::Format("Pulses rejected: %.0f / %.0f; in signal window: %.0f / %.0f",rejectedHistograms[cut]->GetEntries(),histograms[0]->GetEntries(),rejectedObserved[cut],observed[0]));
+    countLabel->AddText(TString::Format("Bar events kept / lost: %lld / %lld (baseline %lld)",retainedBarEvents[cut],retainedBarEvents[0]-retainedBarEvents[cut],retainedBarEvents[0]));
+    countLabel->AddText(TString::Format("Window events kept / lost: %lld / %lld (baseline %lld; includes background)",retainedWindowEvents[cut],retainedWindowEvents[0]-retainedWindowEvents[cut],retainedWindowEvents[0]));
+    auto fractionLabel = [](double value, double error) -> TString {
+      if (!std::isfinite(value)) return "unavailable";
+      return std::isfinite(error) ? TString::Format("%.3f #pm %.3f",value,error) : TString::Format("%.3f (stat. error unavailable)",value);
+    };
+    countLabel->AddText("Model-dependent: S/S_{0} = "+fractionLabel(efficiency[cut],efficiencyError[cut])+"; 1-B/B_{0} = "+fractionLabel(rejection[cut],rejectionError[cut]));
+    countLabel->AddText(std::isfinite(rejectedExcess[cut]) ? TString::Format("Rejected window excess N-B = %.1f pulses (model-dependent; no error estimate)",rejectedExcess[cut]) : TString("Rejected window excess unavailable: ")+rejectedStatus[cut]);
+    countLabel->Draw();
+    for (double edge : {countLow,countHigh}) { auto* line = new TLine(edge,0.,edge,peak*1.05); line->SetBit(kCanDelete); line->SetLineStyle(2); line->SetLineColor(kGray+2); line->Draw(); }
+    setPlotCuts(cut,true); PulseStudySaveCanvas(compareCanvas,directory+stem+"_retained_rejected_dt.pdf");
     const TString leName = TString::Format("cPulse%sRawLE_%02zu",prefix.Data(),cut);
     spectrumCanvasNames.push_back(leName);
     auto* leCanvas = new TCanvas(leName,leHistograms[cut]->GetTitle(),1200,742);
@@ -1610,9 +1714,11 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
       baseline->SetTitle(h->GetTitle()); baseline->SetMinimum(0.); baseline->SetMaximum(ymax);
       baseline->SetLineColor(kGray+2); baseline->SetLineWidth(1);
       h->Draw("HIST SAME");
-      auto* legend = new TLegend(.15,.73,.86,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.025);
+      rejectedLeHistograms[cut]->Draw("HIST SAME");
+      auto* legend = new TLegend(.15,.71,.86,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.025);
       legend->AddEntry(baseline,"Loose baseline (observed pulses)","l");
-      legend->AddEntry(h,cutLabel(cut)+" (observed pulses)","l"); legend->Draw();
+      legend->AddEntry(h,cutLabel(cut)+" (retained pulses)","l");
+      legend->AddEntry(rejectedLeHistograms[cut],"Rejected pulses","l"); legend->Draw();
     } else h->Draw("HIST");
     for (double edge : {LeMin,scanLE ? thresholds[cut] : LeMax}) {
       auto* line = new TLine(edge,0.,edge,ymax*.70); line->SetBit(kCanDelete); line->SetLineStyle(2); line->SetLineColor(kGray+2); line->Draw();
@@ -1646,8 +1752,90 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   drawGraph(retentionGraph,"cPulse"+prefix+"Retention","relative signal retention",scanAxis+";S / S_{0}","signal_retention_vs_"+key+".pdf");
   drawGraph(rejectionGraph,"cPulse"+prefix+"Rejection","background rejection",scanAxis+";1 - B / B_{0}","background_rejection_vs_"+key+".pdf");
   drawGraph(tradeoffGraph,"cPulse"+prefix+"Tradeoff","signal / background tradeoff","Signal retention S / S_{0};Background rejection 1 - B / B_{0}","background_rejection_vs_signal_retention.pdf");
-  std::cout << "[CDet cut scan] Saved " << nCuts << " dt spectra and raw-LE spectra, three summary PDFs, CSV, cuts and config snapshot to " << directory << '\n'
-            << "  Kept dt and raw-LE canvases per threshold, plus three summary canvases (visible in interactive ROOT).\n"
+  // Fit-independent accounting stays available even if a background fit fails.
+  const TString survivalName = "cPulse"+prefix+"ObservedSurvival";
+  spectrumCanvasNames.push_back(survivalName);
+  auto* survivalCanvas = new TCanvas(survivalName,"Observed cut survival",1200,742);
+  survivalCanvas->SetCanvasSize(1200,742); survivalCanvas->SetTopMargin(.10); survivalCanvas->SetLeftMargin(.12);
+  const double xlow = std::min(thresholds.front(),thresholds.back()), xhigh = std::max(thresholds.front(),thresholds.back());
+  const double xpad = .04*std::max(1.e-3,xhigh-xlow);
+  survivalCanvas->DrawFrame(xlow-xpad,0.,xhigh+xpad,1.8,
+      PulseStudyRunLabel(config,run)+TString::Format(", bar %d: observed cut survival;",bar)+scanAxis+";Observed fraction");
+  auto* survivalLegend = new TLegend(.15,.69,.88,.89);
+  survivalLegend->SetBit(kCanDelete); survivalLegend->SetBorderSize(0); survivalLegend->SetTextSize(.024);
+  for (int metric = 0; metric < 4; ++metric) {
+    auto* graph = new TGraphErrors(); graph->SetBit(kCanDelete);
+    graph->SetName(TString::Format("gPulse%sObserved_%d",prefix.Data(),metric));
+    const int color = metric == 0 ? kBlue+1 : metric == 1 ? kRed+1 : metric == 2 ? kMagenta+1 : kGreen+2;
+    graph->SetMarkerStyle(20+metric); graph->SetMarkerColor(color); graph->SetLineColor(color);
+    for (size_t cut = 0; cut < nCuts; ++cut) {
+      const double value = metric == 0 ? observedFraction(retainedBarEvents[cut],retainedBarEvents[0]) :
+          metric == 1 ? observedFraction(retainedWindowEvents[cut],retainedWindowEvents[0]) :
+          metric == 2 ? observedFraction(observed[cut],observed[0]) : observedFraction(sidebandPulses[0]-sidebandPulses[cut],sidebandPulses[0]);
+      if (std::isfinite(value)) graph->SetPoint(graph->GetN(),thresholds[cut],value);
+    }
+    graph->Draw("PL SAME");
+    survivalLegend->AddEntry(graph,metric == 0 ? "Bar events retained (any surviving pulse)" :
+        metric == 1 ? "Signal-window events retained (any surviving window pulse)" :
+        metric == 2 ? "Signal-window pulses retained" : "Sideband pulses rejected (observed proxy)","lp");
+  }
+  survivalLegend->Draw();
+  auto* observedNote = new TLatex(.16,.64,"Observed counts only; signal window includes background; no fit uncertainties");
+  observedNote->SetNDC(); observedNote->SetTextFont(42); observedNote->SetTextSize(.022); observedNote->SetBit(kCanDelete); observedNote->Draw();
+  PulseStudySaveCanvas(survivalCanvas,directory+"/observed_cut_survival.pdf");
+  // Put the two complementary methods together without equating pulse excess
+  // retention with observed event survival or inventing a combined score.
+  const TString combinedName = "cPulse"+prefix+"CombinedSummary";
+  spectrumCanvasNames.push_back(combinedName);
+  auto* combinedCanvas = new TCanvas(combinedName,"Observed and fitted cut summary",1600,850);
+  combinedCanvas->SetCanvasSize(1600,850); combinedCanvas->Divide(2,1);
+  for (int panel = 0; panel < 2; ++panel) {
+    combinedCanvas->cd(panel+1); gPad->SetTopMargin(.10); gPad->SetLeftMargin(.13); gPad->SetRightMargin(.04);
+    std::vector<TGraphErrors*> observedGraphs;
+    for (int metric = 0; metric < (panel == 0 ? 3 : 1); ++metric) {
+      auto* graph = new TGraphErrors(); graph->SetBit(kCanDelete);
+      graph->SetName(TString::Format("gPulse%sCombinedObserved_%d_%d",prefix.Data(),panel,metric));
+      const int color = panel ? kGreen+2 : metric == 0 ? kBlue+1 : metric == 1 ? kRed+1 : kMagenta+1;
+      graph->SetMarkerStyle(24+metric); graph->SetMarkerColor(color); graph->SetLineColor(color);
+      for (size_t cut = 0; cut < nCuts; ++cut) {
+        const double value = panel ? observedFraction(sidebandPulses[0]-sidebandPulses[cut],sidebandPulses[0]) :
+            metric == 0 ? observedFraction(retainedBarEvents[cut],retainedBarEvents[0]) :
+            metric == 1 ? observedFraction(retainedWindowEvents[cut],retainedWindowEvents[0]) : observedFraction(observed[cut],observed[0]);
+        if (std::isfinite(value)) graph->SetPoint(graph->GetN(),thresholds[cut],value);
+      }
+      observedGraphs.push_back(graph);
+    }
+    auto* fitted = static_cast<TGraphErrors*>((panel ? rejectionGraph : retentionGraph)->Clone(
+        TString::Format("gPulse%sCombinedFitted_%d",prefix.Data(),panel)));
+    fitted->SetBit(kCanDelete); fitted->SetMarkerStyle(20); fitted->SetMarkerColor(kBlack); fitted->SetLineColor(kBlack); fitted->SetLineWidth(2);
+    double low = 0., high = 1.;
+    for (int point = 0; point < fitted->GetN(); ++point) {
+      low = std::min(low,fitted->GetPointY(point)-fitted->GetErrorY(point));
+      high = std::max(high,fitted->GetPointY(point)+fitted->GetErrorY(point));
+    }
+    const double span = high-low;
+    auto* frame = gPad->DrawFrame(xlow-xpad,low-.04*span,xhigh+xpad,high+.85*span,
+        PulseStudyRunLabel(config,run)+TString::Format(", bar %d: ",bar)+(panel ? "rejection" : "retention")+";"+scanAxis+";Fraction / fitted ratio");
+    frame->GetYaxis()->SetTitleOffset(1.45);
+    auto* legend = new TLegend(.16,.70,.94,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.026);
+    for (size_t metric = 0; metric < observedGraphs.size(); ++metric) {
+      auto* graph = observedGraphs[metric];
+      const TString label = panel ? "Observed sideband pulses rejected" : metric == 0 ? "Observed bar events retained" : metric == 1 ? "Observed window events retained" : "Observed window pulses retained";
+      if (graph->GetN()) { graph->Draw("PL SAME"); legend->AddEntry(graph,label,"lp"); }
+      else { legend->AddEntry((TObject*)nullptr,label+": unavailable",""); delete graph; }
+    }
+    const TString fitLabel = panel ? "Fitted background rejection: 1-B/B_{0}" : "Fitted pulse-signal retention: S/S_{0}";
+    if (fitted->GetN()) { fitted->Draw("PZ SAME"); legend->AddEntry(fitted,fitLabel,"lp"); }
+    else { legend->AddEntry((TObject*)nullptr,fitLabel+": unavailable",""); delete fitted; }
+    legend->Draw();
+    auto* note = new TPaveText(.16,.60,.95,.69,"NDC"); note->SetBit(kCanDelete); note->SetFillColor(kWhite); note->SetBorderSize(0); note->SetTextAlign(12); note->SetTextSize(.023);
+    note->AddText(panel ? "Observed sidebands and fitted window background differ." : "Observed counts include background; fitted yields count pulses.");
+    note->AddText(BootstrapSamples ? "Fit bars: bootstrap statistics only; missing-error points omitted." : "Preview: fitted statistical errors unavailable.");
+    note->AddText("Model validation required; not absolute detector efficiency."); note->Draw();
+  }
+  PulseStudySaveCanvas(combinedCanvas,directory+"/combined_cut_summary.pdf");
+  std::cout << "[CDet cut scan] Saved " << nCuts << " retained dt, retained/rejected dt, and raw-LE spectra; fitted and observed summaries, CSV, cuts and config snapshot to " << directory << '\n'
+            << "  Kept three spectrum canvases per threshold and five summary canvases (visible in interactive ROOT).\n"
             << "  Baseline signal " << signal[0] << ", background " << background[0] << "; estimates require background-model validation.\n";
 }
 
