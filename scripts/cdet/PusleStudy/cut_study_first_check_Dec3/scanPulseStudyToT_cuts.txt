@@ -1,0 +1,138 @@
+Routine: scanPulseStudyToT
+Configuration: CDet_run6077_pulse_pixel_timing.conf
+Run 6077 (LH2)
+
+LOADING CUTS (recorded when the saved sample was loaded)
+Loading: E_ECal > 3 GeV (upper cut off), -5 < t_ECal < 3 ns
+Loading: 0 < ToT (ns; upper cut off); 0 < LE < 30 ns; finite |rx| <= 1 m, |ry| <= 0.36 m; ecal_eligible and calib_valid > 0.5; replay spatial_pass not required
+Loading requires pulse.ecal_eligible and pulse.calib_valid > 0.5; spatial bounds are recorded above.
+Saved pulse events have at least one pulse passing loading cuts.
+Secondary routines cannot recover events rejected by the loading ECal cuts.
+Secondary routines cannot recover pulses rejected during loading.
+
+SELECTION IN THIS ROUTINE
+E_ECal > 3 GeV (upper cut off)
+No secondary ECal time cut.
+Control bar 30; finite stored dt and rx; baseline 0 < raw LE < 30 ns, ToT > 0 and >= 0 ns, abs(rx) <= 1 m; no upper ToT bound. Scan varies only tot.
+Other pulse_study pulse/dt/ellipse switches are not applied by this routine. ECal denominator includes zero-CDet events.
+
+PLOT / FIT SETTINGS AND EXCEPTIONS
+Background/yields: falling sigmoid fitted only to sidebands. Independent Gaussian + nonnegative line fitted only in the signal/count window; its line is not subtracted. Poisson likelihood with bin integration for both fits.
+Signal fit/count/exclusion [-32,-22) ns; sigma bounds 0.5..8 ns; minimum fit entries 100
+Sigmoid fit [-40,-32) and [-22,-10) ns; signal bins excluded from likelihood and chi2. Solid curve inside signal window is interpolation only.
+Falling sigmoid: A/(1+exp((t-t0)/w)); 3 parameters. A > 0 with upper bound 100*max sideband height (at least 10), -40 < t0 < -10 ns, 0.05 < w < 300 ns. Multiple starts; boundary fits flagged. Refit sigmoid in every bootstrap replica.
+Separate reduced Pearson chi2: sigmoid ndf=sideband bins-3; Gaussian+line ndf=signal bins-5. Different fitted bins, not a model ranking. A hidden turnover needs right-side constraints and range-stability checks.
+CSV background_model=falling_sigmoid; fit_status/pearson_chi2/ndf/reduced_chi2 describe the sigmoid. signal_fit_* and mean_ns/sigma_ns describe the independent signal-window fit. Legacy cut_study.fit_min_ns/max_ns are ignored.
+N is the observed count in the signal window; B is the sideband sigmoid integral over that window divided by bin width; S=N-B. No clipping. A failed signal-shape fit does not veto an otherwise usable sigmoid yield.
+Poisson(1) event bootstrap: 200 replicas, seed 6077; shared weights across every threshold, entire events kept together. Errors need at least 160 valid replicas. Missing errors are NaN; such points are omitted from error-bar graphs.
+Bootstrap errors are statistical only. Fit/model/range dependence must be assessed separately. Pearson chi2/ndf is a diagnostic, not an automatic goodness-of-fit acceptance rule.
+No extra y timing correction. No dt/ellipse preselection. dt windows constrain counting/fits, not the histogram fill. No HCal timing cut.
+Processed ROOT events 1509036; secondary-selected ECal events 259339; bar-contributing events 59710; display [-50,0] ns, bin width 1 ns
+Scan axis: tot; thresholds (ns): 0 2 4 6 8 10 12 14 16 18 20
+Loose baseline: ToT > 0 and ToT >= 0 ns; |rx| <= 1 m; 0 < raw LE < 30 ns. Vary only the named axis; efficiency is relative pulse-signal retention, S/S0.
+Raw-LE spectra use the same selected pulses as dt spectra, including dt underflow/overflow; no signal-window selection or background subtraction. Bin width 1 ns; display [0,40] ns (last edge extended to a full bin); raw_pulse_retention is an unsubtracted all-dt count ratio.
+LE and rx cuts may reshape dt and invalidate the sigmoid approximation. Failed fits remain unavailable; do not multiply individual efficiencies. Combined-cut studies are deferred.
+Exploratory study: no automatic best-cut selection, holdout validation, or absolute detector-efficiency claim. Each run has its own baseline.
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg0_0.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg0_0_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg1_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg1_1_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg2_2.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg2_2_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg3_3.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg3_3_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg4_4.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg4_4_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg5_5.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg5_5_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg6_6.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg6_6_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg7_7.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg7_7_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg8_8.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg8_8_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg9_9.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg9_9_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg10_10.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg10_10_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg11_11.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg11_11_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg12_12.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg12_12_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg13_13.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg13_13_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg14_14.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg14_14_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg15_15.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg15_15_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg16_16.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg16_16_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg17_17.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg17_17_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg18_18.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg18_18_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg19_19.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg19_19_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg20_20.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg20_20_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg21_21.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg21_21_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg22_22.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg22_22_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg23_23.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg23_23_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg24_24.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg24_24_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg25_25.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg25_25_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg26_26.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg26_26_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg27_27.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg27_27_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg28_28.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg28_28_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg29_29.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg29_29_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg30_30.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg30_30_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg31_31.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg31_31_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg32_32.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg32_32_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg33_33.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg33_33_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg34_34.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg34_34_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg35_35.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg35_35_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg36_36.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg36_36_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg37_37.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg37_37_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg38_38.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg38_38_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg39_39.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg39_39_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg40_40.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg40_40_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg41_41.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg41_41_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg42_42.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg42_42_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg43_43.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg43_43_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg44_44.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg44_44_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg45_45.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg45_45_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg46_46.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg46_46_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg47_47.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg47_47_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg48_48.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg48_48_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg49_49.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg49_49_1.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg50_50.root
+Input ROOT file: /volatile/halla/sbs/btspaude/cdet/rootfiles/cdet_6077_stream0_2_seg50_50_1.root
+Display bounds are not cuts; out-of-range values remain in flow bins.
