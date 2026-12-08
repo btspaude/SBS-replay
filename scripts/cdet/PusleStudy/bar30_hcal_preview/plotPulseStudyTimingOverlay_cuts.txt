@@ -1,0 +1,28 @@
+Routine: plotPulseStudyECalHCalTime
+Configuration: /Users/spaubt/CDet_replay/git-repo/sbs_devel/SBS-replay/scripts/cdet/CDet_run6077_pulse_pixel_timing.conf
+Run 6077 (LH2)
+
+LOADING CUTS (recorded when the saved sample was loaded)
+Loading: E_ECal > 3 GeV (upper cut off), -5 < t_ECal < 3 ns
+Loading: 0 < ToT (ns; upper cut off); 0 < LE < 30 ns; finite |rx| <= 1 m, |ry| <= 0.36 m; ecal_eligible and calib_valid > 0.5; replay spatial_pass not required
+Loading requires pulse.ecal_eligible and pulse.calib_valid > 0.5; spatial bounds are recorded above.
+Saved pulse events have at least one pulse passing loading cuts.
+Secondary routines cannot recover events rejected by the loading ECal cuts.
+Secondary routines cannot recover pulses rejected during loading.
+
+SELECTION IN THIS ROUTINE
+Bar 30; |rx| <= 0.1 m; 0 < raw LE < 30 ns
+0 < ToT (ns; upper cut off)
+E_ECal > 3 GeV (upper cut off)
+No secondary ECal time cut.
+
+PLOT / FIT SETTINGS AND EXCEPTIONS
+All three histograms contain the same selected pulses; event HCal-ECal time is repeated once per pulse. No area normalization. Missing HCal cluster/time or corrected LE excludes a pulse from all three overlay curves only.
+Differences: ECal ADC - corrected LE; HCal ADC - corrected LE; HCal ADC - ECal ADC + good_pulse.single_timing_center_ns. All times in ns. No extra propagation correction or fit. The shift is for display only.
+No dt-window or ellipse selection. Loading eligibility/calibration/spatial requirements remain. The separate all-ECal ECal-HCal event histogram retains its original population and sign.
+Processed events 354656; candidate pulses 4684; unavailable timing 0; matched events 3550; matched pulses 4684
+Residual range [-50,0) ns; width 1 ns; configured display shift -26 ns
+ECal ADC - corrected CDet LE: entries 4684, underflow 18, overflow 0
+HCal ADC - corrected CDet LE: entries 4684, underflow 365, overflow 67
+HCal ADC - ECal ADC -26 ns (display shift): entries 4684, underflow 194, overflow 95
+Display bounds are not cuts; out-of-range values remain in flow bins.

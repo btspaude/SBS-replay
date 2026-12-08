@@ -349,25 +349,9 @@ pulses (blue), and rejected pulses (orange). Retained plus rejected equals the
 baseline bin by bin, including underflow and overflow. The fixed signal window
 is marked. Raw-LE plots also show all three populations for non-baseline cuts.
 
-The retained ECal dt spectrum at every threshold also overlays the **HCal
-residual** in orange: `sbs.hcal.adctime - earm.cdet.pulse.tdc_le_corr`, both in
-ns, with no extra correction. Its bin count, edges, width, and display range
-exactly match the ECal residual, including explicit histogram argument overrides.
-Both curves use the same selected pulses, except that the HCal curve requires
-`sbs.hcal.nclus > 0`, a finite HCal ADC time, and a finite corrected LE. A valid
-zero HCal time is retained; a missing cluster is not mistaken for a zero time.
-Neither curve is normalized to the other. The Gaussian-plus-line and sigmoid
-fits, signal window, yields, and bootstrap remain based on ECal residuals only.
-
-Reload events with the updated main macro before making these overlays. HCal
-histograms are named `hPulseToTHCalResidual_<index>`,
-`hPulseRxHCalResidual_<index>`, and `hPulseRawLEHCalResidual_<index>` and appear
-on the existing baseline/retained spectrum canvases and PDFs. The CSV appends
-`hcal_residual_pulses`, `hcal_residual_unavailable_pulses`,
-`hcal_residual_underflow`, and `hcal_residual_overflow`; the filled count includes
-flow bins. Unavailable HCal information excludes only that overlay entry, not
-the pulse from the ECal study. Inspect the flow counts if the HCal distribution
-lies outside the shared display range.
+Calorimeter timing comparisons are produced separately by
+`plotPulseStudyECalHCalTime`, as described below. Cut-study spectra and yields
+use the ECal residual only.
 
 The original background fit remains visible, solid across the excluded signal
 window, with reduced chi-square. The rejected dt spectrum also receives its own
@@ -445,6 +429,54 @@ projection could be investigated as a proxy if no independent track is available
 its reliability would need validation. Also define whether one readout end or a
 two-ended coincidence constitutes a detected bar hit. No absolute-efficiency
 measurement or detector-wide cut combination is implemented by this update.
+
+## Three-way calorimeter timing overlay
+
+`plotPulseStudyECalHCalTime` now produces a separate bar timing comparison in
+addition to its existing ECal-minus-HCal event plot:
+
+```cpp
+// Load the sample first; the last two arguments select bar and |rx| limit.
+plotPulseStudyECalHCalTime("CDet_run6077_pulse_pixel_timing.conf",
+                         "bar30_timing", NAN, NAN, NAN, 30, 0.10);
+```
+
+The three overlaid quantities are:
+
+- ECal ADC time minus corrected CDet LE.
+- HCal ADC time minus corrected CDet LE.
+- HCal ADC time minus ECal ADC time **plus**
+  `good_pulse.single_timing_center_ns` (currently -26 ns for run 6077).
+
+The shift moves a zero-centered HCal-minus-ECal distribution to the expected
+CDet residual peak for visual comparison; it does not recalibrate any time.
+All three use identical bins from `pulse_study.dt_bin_width_ns` and
+`display.ecal_cdet_dt_min/max`. The existing `BinWidth`, `DiffMin`, and `DiffMax`
+arguments still control only the original ECal-minus-HCal event histogram.
+
+The overlay defaults to `pulse_pixel_timing.control_bar` and
+`analysis.x_difference_max`; optional trailing `bar` and `RxMax` arguments
+allow another selection. It uses secondary ECal cuts, the raw-LE range, and
+standard secondary ToT switches/thresholds. Loading cuts remain in force.
+No dt window or ellipse cut is imposed. A valid HCal cluster, finite ADC times,
+and finite corrected LE are required for all three curves, giving an identical
+pulse sample. Times are in ns, with no additional propagation correction.
+
+Each selected pulse contributes once to every curve. Thus the HCal-minus-ECal
+value repeats when an event contributes multiple selected pulses. Counts are
+not area-normalized, and no fit is applied. The separate original ECal-minus-HCal
+plot remains once per ECal-selected event, including zero-CDet events, with its
+original sign and display settings.
+
+Outputs are `run<run>_bar<bar>_timing_overlay.pdf`, canvas
+`cPulseTimingOverlay`, and `plotPulseStudyTimingOverlay_cuts.txt` with selections,
+shift, matched events/pulses, excluded timing entries, and flow counts. Histograms
+`hPulseTimingOverlay_0`, `_1`, and `_2` follow the order above. Reloading the main
+macro or repeating this routine cleans up its previous overlay.
+
+This supersedes the initial per-cut HCal overlay: HCal histograms and their CSV
+columns have been removed from the cut scans. ECal fits, solid background
+interpolation, reduced chi-square, and cut efficiencies remain in those scans.
 
 ## Outputs and validation
 
@@ -629,7 +661,7 @@ combined summaries and the revised per-cut annotation layout were inspected.
 The raw-LE summary deliberately exposes fitted retention above one rather than
 clipping model failures into a physical-looking range.
 
-## HCal residual overlay checks (December 8, 2026)
+## Initial HCal overlay checks (December 8, 2026; before relocation)
 
 ROOT ACLiC compilation and synthetic histogram checks passed for all three scan
 axes, including valid zero HCal times, unavailable HCal/corrected LE values,
@@ -640,6 +672,21 @@ HCal filled plus unavailable pulse counts equalled the ECal selected count.
 The baseline had 5,170 HCal entries, including 424 underflows and 57 overflows
 in the shared [-50,0) ns display. The ToT 8 ns and rx 10 cm overlays were
 visually inspected. These checks validate implementation, not HCal timing quality.
+
+## Three-way timing checks (December 8, 2026)
+
+Synthetic checks verified the three subtraction signs, -26 ns shift and a
+changed configured shift, identical bins/populations, repeated event values for
+multiple pulses, missing times, valid zero HCal time, the inclusive rx boundary,
+flow bins, and repeat/reload cleanup. The original ECal-minus-HCal event plot
+still included the zero-CDet event in the test.
+
+The new routine processed all 354,656 locally available run-6077 events. With
+bar 30, |rx| <= 0.10 m, ToT > 0 ns and 0 < raw LE < 30 ns, each overlay contained
+4,684 pulses from 3,550 events. The explicit ECal ADC minus corrected LE equalled
+the stored ECal residual exactly throughout the loaded sample. The three-way
+plot was visually inspected, and a cut-scan call confirmed that its HCal overlay
+was removed.
 
 ## User observations (December 4, 2026)
 
