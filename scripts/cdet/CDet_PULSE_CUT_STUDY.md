@@ -349,6 +349,26 @@ pulses (blue), and rejected pulses (orange). Retained plus rejected equals the
 baseline bin by bin, including underflow and overflow. The fixed signal window
 is marked. Raw-LE plots also show all three populations for non-baseline cuts.
 
+The retained ECal dt spectrum at every threshold also overlays the **HCal
+residual** in orange: `sbs.hcal.adctime - earm.cdet.pulse.tdc_le_corr`, both in
+ns, with no extra correction. Its bin count, edges, width, and display range
+exactly match the ECal residual, including explicit histogram argument overrides.
+Both curves use the same selected pulses, except that the HCal curve requires
+`sbs.hcal.nclus > 0`, a finite HCal ADC time, and a finite corrected LE. A valid
+zero HCal time is retained; a missing cluster is not mistaken for a zero time.
+Neither curve is normalized to the other. The Gaussian-plus-line and sigmoid
+fits, signal window, yields, and bootstrap remain based on ECal residuals only.
+
+Reload events with the updated main macro before making these overlays. HCal
+histograms are named `hPulseToTHCalResidual_<index>`,
+`hPulseRxHCalResidual_<index>`, and `hPulseRawLEHCalResidual_<index>` and appear
+on the existing baseline/retained spectrum canvases and PDFs. The CSV appends
+`hcal_residual_pulses`, `hcal_residual_unavailable_pulses`,
+`hcal_residual_underflow`, and `hcal_residual_overflow`; the filled count includes
+flow bins. Unavailable HCal information excludes only that overlay entry, not
+the pulse from the ECal study. Inspect the flow counts if the HCal distribution
+lies outside the shared display range.
+
 The original background fit remains visible, solid across the excluded signal
 window, with reduced chi-square. The rejected dt spectrum also receives its own
 sideband-only falling-sigmoid fit with the same exclusion and its own reduced
@@ -608,6 +628,18 @@ boundary, empty-selection, and repeat-cleanup checks passed. Both rx and raw-LE
 combined summaries and the revised per-cut annotation layout were inspected.
 The raw-LE summary deliberately exposes fitted retention above one rather than
 clipping model failures into a physical-looking range.
+
+## HCal residual overlay checks (December 8, 2026)
+
+ROOT ACLiC compilation and synthetic histogram checks passed for all three scan
+axes, including valid zero HCal times, unavailable HCal/corrected LE values,
+correct subtraction direction, identical bin edges, flow bins, and repeat-call
+cleanup. All 35 default selections ran on the first 100,000 local run-6077
+events with 20 bootstrap replicas. Every pre-existing CSV field was unchanged;
+HCal filled plus unavailable pulse counts equalled the ECal selected count.
+The baseline had 5,170 HCal entries, including 424 underflows and 57 overflows
+in the shared [-50,0) ns display. The ToT 8 ns and rx 10 cm overlays were
+visually inspected. These checks validate implementation, not HCal timing quality.
 
 ## User observations (December 4, 2026)
 
