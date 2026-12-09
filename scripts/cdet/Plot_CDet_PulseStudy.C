@@ -10,7 +10,7 @@
 //   plotPulseStudyBars("CDet_run6077_pulse_pixel_timing.conf", "first_pass");
 // Pre-cut HCal-minus-ECal ADC time, once per ECal-selected event (including zero CDet pulses):
 //   plotPulseStudyECalHCalTime("CDet_run6077_pulse_pixel_timing.conf", "coincidence");
-// Also makes a pulse-matched ECal-CDet / HCal-CDet / shifted HCal-ECal overlay.
+// Also overlays per-pulse ECal-CDet / HCal-CDet with once-per-selected-event HCal-ECal.
 // Optional final arguments choose the bar and |rx| limit:
 //   plotPulseStudyECalHCalTime("CDet_run6077_pulse_pixel_timing.conf", "bar30_timing", NAN, NAN, NAN, 30, .10);
 // ToT cut scan after loading the loose sample (see CDet_PULSE_CUT_STUDY.md):
@@ -969,7 +969,7 @@ void plotPulseStudyECalHCalTime(
   PulseStudySaveCanvas(canvas, directory + TString::Format("/run%d_hcal_minus_ecal_adc_time.pdf", run));
   std::cout << "[CDet ECal-HCal timing] Filled " << hPulseECalHCalAdcTime->GetEntries()
             << " events; " << missingHCalEvents << " ECal-selected events lacked an HCal cluster/time.\n";
-  // Separate pulse-matched comparison AFTER the common secondary coincidence cut;
+  // Separate bar-selected comparison AFTER the common secondary coincidence cut;
   // the all-ECal event plot above is before that cut.
   if (bar < 0) bar = config.GetValue("pulse_pixel_timing.control_bar",30);
   if (std::isnan(RxMax)) RxMax = config.GetValue("analysis.x_difference_max",NAN);
@@ -1010,7 +1010,7 @@ void plotPulseStudyECalHCalTime(
   for (int i=0; i<3; ++i) {
     delete hPulseTimingOverlay[i];
     hPulseTimingOverlay[i] = new TH1D(TString::Format("hPulseTimingOverlay_%d",i),
-        TString::Format("%s, bar %d: calorimeter / CDet timing;Time difference (ns);Selected pulses / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,dtWidth),int(std::llround(bins)),dtLow,dtHigh);
+        TString::Format("%s, bar %d: calorimeter / CDet timing;Time difference (ns);Counts / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,dtWidth),int(std::llround(bins)),dtLow,dtHigh);
     auto* h=hPulseTimingOverlay[i]; h->SetDirectory(nullptr); h->SetStats(false); h->SetLineWidth(2);
     h->SetLineColor(i==0 ? kBlack : i==1 ? kOrange+7 : kBlue+1);
   }
@@ -1031,15 +1031,19 @@ void plotPulseStudyECalHCalTime(
       const double differences[3]={ecalTime-corr,hcalTime-corr,hcalTime-ecalTime+shift};
       if (!std::isfinite(hcalTime) || !std::isfinite(corr) || !std::isfinite(differences[0]) ||
           !std::isfinite(differences[1]) || !std::isfinite(differences[2])) { ++missingTimes; continue; }
-      for (int i=0; i<3; ++i) hPulseTimingOverlay[i]->Fill(differences[i]);
+      for (int i=0; i<2; ++i) hPulseTimingOverlay[i]->Fill(differences[i]);
       matched=true;
     }
-    matchedEvents+=matched;
+    // Count the event once, regardless of its selected CDet pulse multiplicity.
+    if (matched) {
+      hPulseTimingOverlay[2]->Fill(hcalTime-ecalTime+shift);
+      ++matchedEvents;
+    }
   }
-  const TString labels[3]={"ECal ADC - corrected CDet LE", "HCal ADC - corrected CDet LE",
-      TString::Format("HCal ADC - ECal ADC %+.3g ns (display shift)",shift)};
+  const TString labels[3]={"ECal ADC - corrected CDet LE (per pulse)", "HCal ADC - corrected CDet LE (per pulse)",
+      TString::Format("HCal ADC - ECal ADC %+.3g ns (shift; once per event)",shift)};
   std::vector<TString> details={
-    "All three histograms contain the same selected pulses; event HCal-ECal time is repeated once per pulse. No area normalization. Missing HCal cluster/time or corrected LE excludes a pulse from all three overlay curves only.",
+    "ECal-CDet and HCal-CDet count selected pulses. Shifted HCal-ECal counts each event once if at least one selected bar pulse has valid timing, including pulses outside the displayed dt range. Missing HCal cluster/time or corrected LE disqualifies a pulse; events without any qualifying pulse do not enter the overlay. No multiplicity weighting or area normalization is applied to HCal-ECal.",
     "Differences: ECal ADC - corrected LE; HCal ADC - corrected LE; HCal ADC - ECal ADC + good_pulse.single_timing_center_ns. All times in ns. No extra propagation correction or fit. The shift is for display only.",
     "No dt-window or ellipse selection. Loading eligibility/calibration/spatial requirements remain. The separate all-ECal HCal-ECal event histogram is before the secondary coincidence cut.",
     TString::Format("Processed events %lld; candidate pulses %lld; unavailable timing %lld; matched events %lld; matched pulses %.0f",pulseStudyProcessedEvents,candidates,missingTimes,matchedEvents,hPulseTimingOverlay[0]->GetEntries()),
@@ -1059,13 +1063,13 @@ void plotPulseStudyECalHCalTime(
   auto* legend=new TLegend(.15,.71,.90,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.026);
   for (int i=0; i<3; ++i) legend->AddEntry(hPulseTimingOverlay[i],labels[i],"l");
   legend->Draw();
-  auto* note=new TLatex(.16,.66,TString::Format("Same %.0f pulses / %lld events; %lld pulses lack timing; no normalization",hPulseTimingOverlay[0]->GetEntries(),matchedEvents,missingTimes));
+  auto* note=new TLatex(.16,.66,TString::Format("CDet curves: %.0f pulses; HCal-ECal: %lld events; %lld pulses lack timing",hPulseTimingOverlay[0]->GetEntries(),matchedEvents,missingTimes));
   note->SetNDC(); note->SetTextSize(.023); note->SetTextFont(42); note->SetBit(kCanDelete); note->Draw();
   pulseStudyPlotSecondaryPosition=TString::Format("bar %d; |rx| #leq %.3g m",bar,RxMax);
   pulseStudyPlotSecondaryTiming=PulseStudyWindow("LE",leLow,leHigh,"ns",false)+"; "+pulseStudyPlotECalTiming+"; "+
       (totCut ? PulseStudyToTCutLabel(totLow,totHigh,totMaxCut,false) : TString("no secondary ToT cut"))+"; no dt/ellipse cut";
   PulseStudySaveCanvas(overlay,directory+TString::Format("/run%d_bar%03d_timing_overlay.pdf",run,bar));
-  std::cout<<"[CDet timing overlay] Saved three pulse-matched timing curves; display shift "<<shift<<" ns.\n";
+  std::cout<<"[CDet timing overlay] Saved CDet timing per pulse and HCal-ECal once per selected event; display shift "<<shift<<" ns.\n";
 
 }
 

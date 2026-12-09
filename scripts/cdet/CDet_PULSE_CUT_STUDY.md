@@ -540,16 +540,25 @@ allow another selection. It uses secondary ECal cuts, the raw-LE range, and
 standard secondary ToT switches/thresholds, and the common HCal-minus-ECal
 coincidence cut. Loading cuts remain in force.
 No dt window or ellipse cut is imposed. A valid HCal cluster, finite ADC times,
-and finite corrected LE are required for all three curves, giving an identical
-pulse sample. Times are in ns, with no additional propagation correction.
+and finite corrected LE are required for a qualifying pulse. Times are in ns,
+with no additional propagation correction.
 
-Each selected pulse contributes once to every curve. Thus the HCal-minus-ECal
-value repeats when an event contributes multiple selected pulses. Counts are
-not area-normalized, and no fit is applied. The separate overall HCal-minus-ECal
+ECal-minus-CDet and HCal-minus-CDet each count every selected pulse. The shifted
+HCal-minus-ECal curve counts **each event once** if it contains at least one
+qualifying pulse in the selected bar. Three qualifying bar-30 pulses therefore
+give three entries in each CDet curve and one HCal-minus-ECal entry. Pulses
+outside the displayed dt range still qualify; display bounds do not impose a
+cut. Events without a qualifying selected-bar pulse are excluded. The legend
+identifies pulse versus event counts and the shared y-axis says counts/bin.
+Counts are not area-normalized, and no fit is applied. The separate overall HCal-minus-ECal
 plot is once per ECal-selected event, including zero-CDet events, BEFORE the
 coincidence cut. Its sign changed from ECal-minus-HCal on December 9; its output
 is now `run<run>_hcal_minus_ecal_adc_time.pdf`. The unshifted distribution shows
 the configured coincidence bounds as dashed lines without discarding its tails.
+
+Earlier saved overlay previews and validation counts below used the old
+pulse-multiplicity weighting for HCal-minus-ECal. Regenerate the overlay with
+the current macro to obtain the once-per-event curve.
 
 Outputs are `run<run>_bar<bar>_timing_overlay.pdf`, canvas
 `cPulseTimingOverlay`, and `plotPulseStudyTimingOverlay_cuts.txt` with selections,
@@ -817,3 +826,12 @@ were byte-identical between modes. Batch scans left no canvases from their own
 family; repeating LE after a retained-canvas run also passed. The caller's ROOT
 batch flag, unrelated canvases, other scan families and loaded events were
 preserved. This tests resource handling, not the cause of the reported crash.
+
+### HCal-minus-ECal event counting correction
+
+A compiled synthetic regression check supplied six qualifying bar-30 pulses
+across three events. The CDet curves retained six entries each; shifted
+HCal-minus-ECal had exactly three, one per event at the expected time. The
+check also covered wrong-bar and failed-cut pulses, invalid timing, events with
+only out-of-display CDet pulses, zero-CDet events and repeated calls. The
+standalone all-ECal timing histogram retained its original event counts.
