@@ -30,8 +30,9 @@ scanPulseStudyRx("CDet_run6077_pulse_pixel_timing.conf", "individual_cuts");
 scanPulseStudyRawLE("CDet_run6077_pulse_pixel_timing.conf", "individual_cuts");
 ```
 
-The updated run-6077 and run-5710 configs start loading at **ToT > 0 ns** and
-**0 < raw LE < 30 ns**, with the ToT upper bound disabled. Positive ToT is still
+Run 6077 loads **−5 < ECal ADC time < 5 ns** and **0 < raw LE < 60 ns**.
+Run 5710 keeps its separate timing settings and 0 < raw LE < 30 ns. Both
+configs start at **ToT > 0 ns**, with the ToT upper bound disabled. Positive ToT is still
 required to form/calibrate a pulse. Exactly zero and negative ToT do not become
 physical pulse candidates. Main-loading LE bounds are strict.
 
@@ -57,6 +58,22 @@ Bootstrap count 0 is a preview with unavailable statistical uncertainties.
 Otherwise use at least 20 replicas; the default is 200. Do not use preview
 plots as a final uncertainty-bearing result.
 
+Set `cut_study.batch_mode: 1` to run any of the three scans without opening
+plot windows (enabled in the run-6077 config). Each canvas is saved and deleted
+immediately; scan histograms, fits and graphs are released after the outputs
+are complete. PDFs, CSV results and bootstrap calculations are unchanged.
+ROOT's previous batch/interactive mode is restored on return, and the loaded
+event vectors remain available. Set the switch to `0` to retain canvases again;
+no event reload is needed. This reduces graphics-resource pressure but does not
+diagnose other possible causes of a ROOT crash.
+
+To compare scans with and without calorimeter coincidence, keep the bounds at
+−10 and +10 ns and change only `pulse_study.apply_hcal_ecal_time_cut` (`1` on,
+`0` off). This is a secondary selection, so toggling it needs no reload. After
+loading the wider ECal/LE settings once, use distinct output tags such as
+`coincidence_on` and `coincidence_off` to preserve both sets. Each set uses its
+own matching loose baseline; `S/S0` is conditional on that set's selection.
+
 Empty/omitted output tags use `pulse_study.output_tag`, then
 `run<run>_cut_scan` if that is empty. Reusing a tag replaces the same filenames.
 
@@ -65,15 +82,15 @@ Empty/omitted output tags use `pulse_study.output_tag`, then
 The three routines have the same arguments: config, output tag, optional threshold
 vector, optional dt bin width/display bounds, and optional bootstrap count.
 
-| Scan | Config list | Default thresholds | Passing condition |
+| Scan | Config list | Run-6077 thresholds | Passing condition |
 |---|---|---|---|
 | ToT | `cut_study.tot_thresholds_ns` | 0, 2, ..., 20 ns | ToT > 0 and ToT >= threshold |
 | x residual | `cut_study.rx_thresholds_m` | 1, 0.5, 0.25, 0.15, 0.10, 0.08, 0.06, 0.04 m | finite abs(stored rx) <= threshold |
-| raw LE | `cut_study.le_upper_thresholds_ns` | 30, 29, ..., 15 ns | le_min_ns < raw LE < threshold |
+| raw LE | `cut_study.le_upper_thresholds_ns` | 60, 55, ..., 15 ns | le_min_ns < raw LE < threshold |
 
 Each scan tightens only its named cut. ToT thresholds increase; rx and LE upper
-limits decrease. With the shipped configs the common loose baseline is ToT > 0,
-abs(rx) <= 1 m, and 0 < raw LE < 30 ns, with identical ECal/replay/loading cuts.
+limits decrease. For run 6077 the common loose baseline is ToT > 0,
+abs(rx) <= 1 m, and 0 < raw LE < 60 ns, with identical ECal/replay/loading cuts.
 The raw-LE scan starts at `cut_study.le_max_ns`; the rx scan starts at the
 recorded loading rx bound, or `cut_study.rx_max_m` when `apply_rx_cut` is enabled.
 Both hold ToT at the first configured ToT threshold. Explicit ToT argument lists
@@ -110,7 +127,7 @@ by applying those cuts together; do not multiply these individual efficiencies.
 ## Fixed sample and the two different timing windows
 
 The **baseline raw-LE selection** is `cut_study.le_min_ns/max_ns`, initially
-0–30 ns. It stays fixed throughout the ToT and rx scans; the raw-LE scan tightens
+0–60 ns for run 6077 (0–30 ns for run 5710). It stays fixed throughout the ToT and rx scans; the raw-LE scan tightens
 only its upper limit. Raw LE means `vPulseLe`, with the 0.01 conversion
 to ns and without the replay timing corrections.
 
@@ -122,7 +139,7 @@ threshold's fitted mean or sigma.
 
 | Quantity | Run 6077 starting setting | Run 5710 starting setting |
 |---|---:|---:|
-| Raw LE selection | 0 < LE < 30 ns | 0 < LE < 30 ns |
+| Raw LE selection | 0 < LE < 60 ns | 0 < LE < 30 ns |
 | Fixed dt count window | [-32, -22) ns | [-20, 10) ns |
 | Gaussian + line fit (signal window only) | [-32, -22) ns | [-20, 10) ns |
 | Outer sigmoid background range | [-43, -10) ns | [-45, 40) ns |
@@ -158,8 +175,9 @@ Other selections:
   loading. For 6077, replay ECal eligibility still limits its time range to
   (-10,10) ns even if the analysis config is wider.
 - Uses stored dt throughout, without the optional extra y correction.
-- Does not apply an ECal–HCal coincidence cut. The new ECal–HCal timing plot is
-  an independent diagnostic for a later event-selection study.
+- Applies the common secondary HCal-minus-ECal coincidence cut to pulse events
+  and the ECal denominator. It is fixed throughout a scan; the overall timing
+  diagnostic remains before this cut.
 
 Freeze calibration, corrections, input events, and all cuts other than the
 named scan axis throughout each scan. Efficiencies for correlated cuts must not be multiplied as if independent.
@@ -328,21 +346,36 @@ Poisson objective or an automatic model-validation criterion.
 
 ## Inspecting what a cut throws away
 
-Start with `combined_cut_summary.pdf`. Its retention panel compares observed
-bar-event, window-event, and window-pulse survival with the background-subtracted
-pulse-signal ratio `S/S0`. Its rejection panel compares observed sideband-pulse
-removal with fitted background rejection `1-B/B0`. These quantities use different
-populations and denominators; they are displayed together, not averaged into a
-score. Low observed survival can accompany good signal retention when the loose
-sample contains substantial background.
+Start with `observed_cut_survival.pdf`. It overlays observed bar-event,
+window-event, and window-pulse retention, observed sideband rejection, and
+fitted pulse-signal retention `S/S0`. The former two-panel
+`combined_cut_summary.pdf` is no longer produced; an old copy in an existing
+output directory is a historical result.
+
+Each observed ratio uses its **own loose-baseline count**, not the total number
+of ECal events. A window event has at least one qualifying pulse inside the
+fixed dt window; window-pulse counts count every such pulse, including multiple
+pulses in an event. Both include background. For example, retaining 60 of 100
+baseline window events gives 0.60 event retention, while retaining 80 of 150
+window pulses gives 0.53 pulse retention. The fitted `S/S0` instead subtracts the
+estimated window background from the pulse counts. These quantities are not
+averaged into a score or interpreted as absolute efficiency.
 
 Fitted error bars reuse the correlated event bootstrap. With bootstrap enabled,
-points lacking a usable uncertainty are omitted from the combined graph, just
+points lacking a usable uncertainty are omitted from the overlaid fitted graph, just
 as in the existing fitted graphs; their central values and statuses remain in
 the CSV and per-cut annotations. With bootstrap disabled, fitted central values
 are shown as a preview without uncertainties. Fitted ratios and their errors
 are not clipped to [0,1]. Inspect the corresponding spectra and reduced
 chi-square before interpreting them, and vary fit ranges to assess model bias.
+
+Current layout preview: the first 100,000 local run-6077 events, ECal time
+(−5,+5) ns, raw LE (0,60) ns, HCal−ECal coincidence enabled at ±10 ns.
+These are central-value previews without bootstrap errors, not final cut rankings.
+
+![Observed ratios with fitted signal retention, all labels below the data panel](PusleStudy/scan_layout_preview/run6077_rx_observed_and_fitted.png)
+
+![ECal residual at the 10 cm rx cut, with fit statistics below the histogram](PusleStudy/scan_layout_preview/run6077_rx10cm_dt.png)
 
 Use `*_retained_rejected_dt.pdf` to compare the loose baseline (gray), retained
 pulses (blue), and rejected pulses (orange). Retained plus rejected equals the
@@ -375,7 +408,7 @@ subset is an illustration, not a full-run efficiency measurement.
 
 ![Observed and fitted cut-study summary for the run 6077 x-residual scan](cut_study_assets/run6077_bar030_rx_combined_summary.png)
 
-The combined preview uses the same events and 20 bootstrap replicas for a smoke
+This historical combined preview (no longer generated) uses the same events and 20 bootstrap replicas for a smoke
 test (production default: 200). At 6 cm, observed bar-event retention is 669/3922
 (17.1%), while fitted pulse-signal retention is 0.858 ± 0.128, statistical only.
 The difference illustrates the background contribution to observed counts;
@@ -393,8 +426,9 @@ The CSV records exact sample counts and fractions:
 | `baseline_sideband_pulses`, `retained_sideband_pulses`, `rejected_sideband_pulses`, `observed_sideband_rejection` | Observed counts inside the background-fit range but outside the signal window, and rejected/baseline fraction. |
 
 `observed_cut_survival.pdf` compares the event and window-pulse retention
-fractions with observed sideband rejection. These describe this sample without
-fitting or bootstrapping, so no uncertainty bars are shown. A zero denominator
+fractions with observed sideband rejection and fitted `S/S0`. The observed
+fractions describe this sample without fitting or bootstrapping and have no
+uncertainty bars; the fitted overlay carries the existing bootstrap errors. A zero denominator
 produces an unavailable fraction, not zero efficiency. Sideband rejection is a
 proxy for background removal; window retention includes background. Prefer cuts
 that remove substantial sideband population while preserving window events and
@@ -409,7 +443,7 @@ Their central estimates have no bootstrap uncertainty. Inspect
 them; numerical fit success does not establish a valid background shape. An
 empty rejected sample has zero counts/excess and no fit; failed or insufficient
 fits give unavailable estimates. The existing fitted retention and bootstrap
-results remain available separately and in the combined summary.
+results remain available separately and in the observed-ratio overlay.
 
 ### Future detector and bar efficiency measurement
 
@@ -430,10 +464,54 @@ its reliability would need validation. Also define whether one readout end or a
 two-ended coincidence constitutes a detected bar hit. No absolute-efficiency
 measurement or detector-wide cut combination is implemented by this update.
 
+## Common secondary HCal-minus-ECal coincidence cut
+
+The run-6077 and run-5710 configs enable the provisional window:
+
+```ini
+pulse_study.apply_hcal_ecal_time_cut: 1
+pulse_study.hcal_ecal_time_min_ns: -10.0
+pulse_study.hcal_ecal_time_max_ns: 10.0
+```
+
+The event must satisfy **-10 <= HCal ADC time - ECal ADC time <= 10 ns**.
+Bounds are inclusive and use unshifted ADC times. The -26 ns overlay display
+shift and CDet timing do not enter this selection. A missing HCal cluster or
+nonfinite HCal/ECal time fails the enabled cut; a valid zero HCal time is allowed.
+Turning the switch off restores the preceding sample without this selection.
+Configs omitting the switch default to off. Enabled invalid bounds or misaligned
+saved HCal/ECal vectors stop the routine with an error.
+
+The shared cut applies to `plotPulseStudy`, all three cut scans, `getBarSigma`,
+`plotPulseStudyBars`, `plotPulseStudyPositions`, `plotPulseStudyPositionCorrelations`,
+`plotPulseStudyBackground`, `plotPulseStudyEventMaps` (including event navigation),
+`extractBarOffsets`, and the three-way bar timing overlay. Their plot footers
+and cut reports record the active window. ECal denominators and maps use the
+same cut while continuing to include qualifying events with zero CDet pulses.
+Thus reported yields are conditional on this coincidence selection.
+
+The main loading routine does not impose the cut: it saves the times, allowing
+secondary bounds to be adjusted without reloading. The **overall HCal-minus-ECal
+plot in `plotPulseStudyECalHCalTime` is the explicit exception**: it uses all good
+ECal events before coincidence selection, requires no CDet hit, and displays the
+full available timing distribution and proposed cut bounds. Missing HCal times
+are counted separately because they cannot populate a timing histogram.
+
+The window is a starting selection, not a validated optimum. Historical results
+and previews below predate this cut unless explicitly identified otherwise;
+rerun the scans before comparing working points under the new selection.
+
+![Run 6077 overall HCal-minus-ECal timing before the coincidence cut](PusleStudy/hcal_ecal_coincidence_preview/run6077_hcal_minus_ecal_all_good_ecal.png)
+
+Using all 354,656 locally available run-6077 events gives 61,054 good ECal
+events with HCal timing, of which 48,832 lie within [-10,10] ns. This is an
+event-selection fraction, not detector efficiency; the plot has no CDet-hit
+requirement and no display shift.
+
 ## Three-way calorimeter timing overlay
 
 `plotPulseStudyECalHCalTime` now produces a separate bar timing comparison in
-addition to its existing ECal-minus-HCal event plot:
+addition to the overall, pre-cut **HCal-minus-ECal** event plot:
 
 ```cpp
 // Load the sample first; the last two arguments select bar and |rx| limit.
@@ -452,21 +530,26 @@ The shift moves a zero-centered HCal-minus-ECal distribution to the expected
 CDet residual peak for visual comparison; it does not recalibrate any time.
 All three use identical bins from `pulse_study.dt_bin_width_ns` and
 `display.ecal_cdet_dt_min/max`. The existing `BinWidth`, `DiffMin`, and `DiffMax`
-arguments still control only the original ECal-minus-HCal event histogram.
+arguments control only the overall HCal-minus-ECal event histogram (legacy
+config names `pulse_study.ecal_hcal_dt_bin_width_ns` and
+`display.ecal_hcal_dt_min/max` remain supported).
 
 The overlay defaults to `pulse_pixel_timing.control_bar` and
 `analysis.x_difference_max`; optional trailing `bar` and `RxMax` arguments
 allow another selection. It uses secondary ECal cuts, the raw-LE range, and
-standard secondary ToT switches/thresholds. Loading cuts remain in force.
+standard secondary ToT switches/thresholds, and the common HCal-minus-ECal
+coincidence cut. Loading cuts remain in force.
 No dt window or ellipse cut is imposed. A valid HCal cluster, finite ADC times,
 and finite corrected LE are required for all three curves, giving an identical
 pulse sample. Times are in ns, with no additional propagation correction.
 
 Each selected pulse contributes once to every curve. Thus the HCal-minus-ECal
 value repeats when an event contributes multiple selected pulses. Counts are
-not area-normalized, and no fit is applied. The separate original ECal-minus-HCal
-plot remains once per ECal-selected event, including zero-CDet events, with its
-original sign and display settings.
+not area-normalized, and no fit is applied. The separate overall HCal-minus-ECal
+plot is once per ECal-selected event, including zero-CDet events, BEFORE the
+coincidence cut. Its sign changed from ECal-minus-HCal on December 9; its output
+is now `run<run>_hcal_minus_ecal_adc_time.pdf`. The unshifted distribution shows
+the configured coincidence bounds as dashed lines without discarding its tails.
 
 Outputs are `run<run>_bar<bar>_timing_overlay.pdf`, canvas
 `cPulseTimingOverlay`, and `plotPulseStudyTimingOverlay_cuts.txt` with selections,
@@ -487,8 +570,7 @@ Each scan saves:
 
 - One dt PDF per threshold, with the sigmoid and signal-window fits, plus a
   corresponding `*_raw_le.pdf` and `*_retained_rejected_dt.pdf`.
-- `observed_cut_survival.pdf` with direct sample fractions.
-- `combined_cut_summary.pdf` comparing observed counts with fitted yields.
+- `observed_cut_survival.pdf` with direct sample fractions and fitted `S/S0`.
 - `signal_retention_vs_<axis>.pdf`.
 - `background_rejection_vs_<axis>.pdf`.
 - `background_rejection_vs_signal_retention.pdf`.
@@ -507,9 +589,14 @@ Each scan saves:
 
 Every threshold has separate retained dt, retained/rejected dt, and raw-LE
 canvases and saved PDFs. The retained dt canvas shows both fit-quality labels.
-All spectra and five summary canvases per
-scan remain open in interactive ROOT: 38 for ToT, 29 for rx, and 53 for raw LE
-with the default grids. The families have separate names and storage, so running
+Titles, legends, fit-quality labels, counts, and cut information sit below the
+data panel in every scan canvas. Pad 1 contains axes, data, fits and cut markers;
+pad 2 contains annotations, with the common selection footer beneath it. This
+allows cropping the data panel without annotations. The sigmoid remains solid
+through the excluded signal window, and both reduced chi-square labels remain.
+
+With `cut_study.batch_mode: 0`, all spectra and four summary canvases per scan remain open in interactive ROOT:
+37 for ToT, 28 for rx, and 34 for raw LE with the run-6077 grids. The families have separate names and storage, so running
 one does not close another. Repeating a family replaces only its own canvases,
 including stale thresholds if its list changes. Batch ROOT remains batch.
 
@@ -688,8 +775,45 @@ the stored ECal residual exactly throughout the loaded sample. The three-way
 plot was visually inspected, and a cut-scan call confirmed that its HCal overlay
 was removed.
 
+## Secondary coincidence checks (December 9, 2026)
+
+ROOT ACLiC compilation and synthetic tests passed for inclusive endpoints,
+out-of-window and missing times, valid zero HCal time, an asymmetric window
+checking the HCal-minus-ECal sign, and enabled/disabled behavior. All three
+scan denominators retained the eligible zero-CDet test event. Changing the
+window changed the bar overlay but left the overall pre-cut histogram intact.
+
+All secondary entry points were exercised on 354,656 local run-6077 events,
+including offset extraction in view-only mode and event-map navigation. The
+event-map denominator matched independent coincidence counting. All 35 scan
+selections reported the common 48,832-event denominator. Disabling the cut
+exactly reproduced the preceding real-data rx scan's ECal counts, central fits,
+and retained/lost event accounting. The overall timing plot was inspected.
+
 ## User observations (December 4, 2026)
 
 - With the x-residual cut `|rx| <= 0.06 m` (6 cm), the raw-LE peak appears
   near **10.5 ns**. This is the user's approximate visual estimate, not a
   fitted peak position.
+
+### Scan layout and widened run-6077 baseline check (December 9, 2026)
+
+Compiled with ROOT 6.40 and exercised the 11 ToT, 8 rx and 10 raw-LE
+selections on 100,000 local events. Checked that every scan canvas has separate
+data/annotation pads, four summary canvases per family, and no legend or text
+inside the data pad. The fitted overlay preserved all source graph values and
+errors; a three-point rx scan with 20 bootstrap replicas also passed. Repeating
+a scan after closing a canvas safely replaced the family. Exported observed
+ratios matched their respective baseline counts, and raw-LE thresholds were
+60 through 15 ns in 5 ns steps. Rendered dt, retained/rejected, raw-LE and ratio
+plots were inspected. Synthetic coincidence checks covered inclusive ±10 ns
+bounds, missing times, valid zero time, sign, disabling the cut and zero-CDet
+events in the denominator. Earlier validation results above used their stated
+older selections and should not be compared as if the baseline were unchanged.
+
+The scan batch toggle was checked on the same 100,000-event sample across all
+29 default selections in both modes. All 99 batch PDFs were written and CSVs
+were byte-identical between modes. Batch scans left no canvases from their own
+family; repeating LE after a retained-canvas run also passed. The caller's ROOT
+batch flag, unrelated canvases, other scan families and loaded events were
+preserved. This tests resource handling, not the cause of the reported crash.

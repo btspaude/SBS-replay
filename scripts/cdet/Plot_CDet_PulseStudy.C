@@ -8,7 +8,7 @@
 // Saves four PDFs per bar under PusleStudy/<tag>/ without opening plot windows.
 // Interactive study/control plots:
 //   plotPulseStudyBars("CDet_run6077_pulse_pixel_timing.conf", "first_pass");
-// ECal-minus-HCal ADC time, once per ECal-selected event (including zero CDet pulses):
+// Pre-cut HCal-minus-ECal ADC time, once per ECal-selected event (including zero CDet pulses):
 //   plotPulseStudyECalHCalTime("CDet_run6077_pulse_pixel_timing.conf", "coincidence");
 // Also makes a pulse-matched ECal-CDet / HCal-CDet / shifted HCal-ECal overlay.
 // Optional final arguments choose the bar and |rx| limit:
@@ -276,10 +276,48 @@ TString PulseStudyWindow(const char* quantity, double low, double high, const ch
       : TString::Format("%s %s %.3g %s", quantity, inclusive ? "#geq" : ">", low, unit);
 }
 
+// Shared secondary event cut; loading remains inclusive so it can be retuned.
+struct PulseStudyCoincidenceCut {
+  bool enabled;
+  double low, high;
+  explicit PulseStudyCoincidenceCut(TEnv& c) :
+    enabled(c.GetValue("pulse_study.apply_hcal_ecal_time_cut",0)!=0),
+    low(c.GetValue("pulse_study.hcal_ecal_time_min_ns",NAN)),
+    high(c.GetValue("pulse_study.hcal_ecal_time_max_ns",NAN)) {}
+  bool valid() const {
+    if (!enabled) return true;
+    if (!std::isfinite(low) || !std::isfinite(high) || low>=high) {
+      std::cerr<<"[CDet coincidence] Invalid HCal-ECal time bounds.\n"; return false;
+    }
+    if (vECalAdcTime.size()!=vHCalAdcTime.size() || vECalAdcTime.size()!=vPulseID.size() ||
+        vPulseStudyDenominatorECalTime.size()!=vPulseStudyDenominatorHCalTime.size()) {
+      std::cerr<<"[CDet coincidence] Reload aligned HCal/ECal event vectors with the updated main macro.\n"; return false;
+    }
+    return true;
+  }
+  bool accepts(double ecal, double hcal) const {
+    if (!enabled) return true;
+    const double dt=hcal-ecal;
+    return std::isfinite(ecal) && std::isfinite(hcal) && std::isfinite(dt) && dt>=low && dt<=high;
+  }
+  bool pulse(size_t event) const {
+    return !enabled || (event<vECalAdcTime.size() && event<vHCalAdcTime.size() && accepts(vECalAdcTime[event],vHCalAdcTime[event]));
+  }
+  bool denominator(size_t event) const {
+    return !enabled || (event<vPulseStudyDenominatorECalTime.size() && event<vPulseStudyDenominatorHCalTime.size() &&
+        accepts(vPulseStudyDenominatorECalTime[event],vPulseStudyDenominatorHCalTime[event]));
+  }
+  TString label() const {
+    return enabled ? TString::Format("HCal-ECal: [%.3g, %.3g] ns",low,high) : TString("HCal-ECal cut: OFF");
+  }
+};
+TString pulseStudyPlotCoincidence;
+
 void PulseStudyPreparePlotCuts(const char* routine, TEnv& config)
 {
   pulseStudyPlotRoutine = routine;
   const bool main = pulseStudyPlotRoutine == "Plot_CDet_PulseStudy";
+  pulseStudyPlotCoincidence = main ? TString("") : PulseStudyCoincidenceCut(config).label();
   const bool offsets = pulseStudyPlotRoutine == "extractBarOffsets";
   const bool background = pulseStudyPlotRoutine == "plotPulseStudyBackground";
   const bool maps = pulseStudyPlotRoutine == "plotPulseStudyEventMaps";
@@ -347,6 +385,8 @@ void PulseStudySaveCanvas(TCanvas* canvas, const TString& filename)
     secondaryTiming += "; " + pulseStudyPlotDtWindow;
   else if (position || eventMap) secondaryTiming += "; no secondary dt window";
   if (name == "cPulsePeakYieldVsBar") secondaryTiming += TString::Format("; peak: #mu #pm %.3g#sigma", pulseStudyPlotPeakNSigma);
+  if (allEcalTiming) secondaryTiming += "; HCal-ECal cut OFF (pre-cut diagnostic)";
+  else if (!pulseStudyPlotCoincidence.IsNull()) secondaryTiming += "; "+pulseStudyPlotCoincidence;
   TString secondaryPosition = multiplicity || ecalOnly ? "none" : pulseStudyPlotSecondaryPosition;
   if (layers) secondaryPosition = "bar 30: " + secondaryPosition + "; L2: none";
   std::vector<TString> lines = {
@@ -388,7 +428,7 @@ void PulseStudySaveCanvas(TCanvas* canvas, const TString& filename)
 bool PulseStudyWriteCutReport(const TString& path, const char* routine,
                               const char* configFile, TEnv& config,
                               const std::vector<TString>& selection,
-                              const std::vector<TString>& details = {}, bool ecalOnly = false)
+                              const std::vector<TString>& details = {}, bool ecalOnly = false, bool coincidenceApplied = true)
 {
   PulseStudyPreparePlotCuts(routine, config);
   std::ofstream report(path.Data());
@@ -414,6 +454,11 @@ bool PulseStudyWriteCutReport(const TString& path, const char* routine,
   report << "Secondary routines cannot recover events rejected by the loading ECal cuts.\n"
          << (ecalOnly ? "" : "Secondary routines cannot recover pulses rejected during loading.\n")
          << "\nSELECTION IN THIS ROUTINE\n";
+  if (TString(routine)!="Plot_CDet_PulseStudy") {
+    line(coincidenceApplied ? PulseStudyCoincidenceCut(config).label() : TString("HCal-ECal cut OFF for this pre-cut diagnostic."));
+    if (coincidenceApplied && PulseStudyCoincidenceCut(config).enabled)
+      line("Uses unshifted sbs.hcal.adctime - earm.ecal.adctime, inclusive bounds; missing HCal cluster/time rejected. Same cut applies to pulse events and ECal denominators; zero-CDet events remain eligible.");
+  }
   for (const auto& text : selection) line(text);
   report << "\nPLOT / FIT SETTINGS AND EXCEPTIONS\n";
   for (const auto& text : details) line(text);
@@ -833,6 +878,8 @@ void plotPulseStudyECalHCalTime(
     std::cerr << "[CDet ECal-HCal timing] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   if (std::isnan(BinWidth)) BinWidth = config.GetValue("pulse_study.ecal_hcal_dt_bin_width_ns", 1.0);
   if (std::isnan(DiffMin)) DiffMin = config.GetValue("display.ecal_hcal_dt_min", -100.0);
   if (std::isnan(DiffMax)) DiffMax = config.GetValue("display.ecal_hcal_dt_max", 100.0);
@@ -876,10 +923,10 @@ void plotPulseStudyECalHCalTime(
   const int nBins = int(std::ceil((DiffMax-DiffMin)/BinWidth));
   delete gROOT->GetListOfCanvases()->FindObject("cPulseECalHCalAdcTime");
   delete hPulseECalHCalAdcTime;
-  hPulseECalHCalAdcTime = new TH1D("hPulseECalHCalAdcTime", TString::Format("%s: ECal-selected events with HCal cluster;t_{ECal}^{ADC} - t_{HCal}^{ADC} (ns);Events / %.3g ns", PulseStudyRunLabel(config, run).Data(), (DiffMax-DiffMin)/nBins), nBins, DiffMin, DiffMax);
+  hPulseECalHCalAdcTime = new TH1D("hPulseECalHCalAdcTime", TString::Format("%s: ECal-selected events, before coincidence cut;t_{HCal}^{ADC} - t_{ECal}^{ADC} (ns);Events / %.3g ns", PulseStudyRunLabel(config, run).Data(), (DiffMax-DiffMin)/nBins), nBins, DiffMin, DiffMax);
   hPulseECalHCalAdcTime->SetDirectory(nullptr);
   hPulseECalHCalAdcTime->SetStats(false);
-  Long64_t selectedECalEvents = 0, missingHCalEvents = 0;
+  Long64_t selectedECalEvents = 0, missingHCalEvents = 0, withinCoincidence = 0;
   for (size_t event = 0; event < nEvents; ++event) {
     const double e = vPulseStudyDenominatorECalE[event];
     const double ecalTime = vPulseStudyDenominatorECalTime[event];
@@ -889,7 +936,8 @@ void plotPulseStudyECalHCalTime(
     ++selectedECalEvents;
     const double hcalTime = vPulseStudyDenominatorHCalTime[event];
     if (!std::isfinite(hcalTime)) { ++missingHCalEvents; continue; }
-    hPulseECalHCalAdcTime->Fill(ecalTime-hcalTime);
+    hPulseECalHCalAdcTime->Fill(hcalTime-ecalTime);
+    withinCoincidence += coincidence.accepts(ecalTime,hcalTime);
   }
   if (!PulseStudyWriteCutReport(directory + "/plotPulseStudyECalHCalTime_cuts.txt", "plotPulseStudyECalHCalTime", configFile, config, {
       energyCut ? PulseStudyEnergyCutLabel(emin, emax, energyMaxCut) : TString("No secondary ECal energy window."),
@@ -898,22 +946,31 @@ void plotPulseStudyECalHCalTime(
       "Require sbs.hcal.nclus > 0 and finite ECal/HCal ADC times for this histogram only.",
       "No CDet selection, HCal energy cut, or ECal-HCal coincidence window is applied."
     }, {
-      "Difference: earm.ecal.adctime - sbs.hcal.adctime, both in ns; no extra offset or propagation correction.",
+      "Difference: sbs.hcal.adctime - earm.ecal.adctime, both in ns; no display shift or propagation correction. This overall event diagnostic is BEFORE the secondary coincidence cut.",
       TString::Format("Display [%.12g, %.12g] ns; %d bins; actual width %.12g ns", DiffMin, DiffMax, nBins, (DiffMax-DiffMin)/nBins),
       TString::Format("ECal-selected events %lld; missing HCal cluster/time %lld; filled %.0f; underflow %.0f; overflow %.0f", selectedECalEvents, missingHCalEvents, hPulseECalHCalAdcTime->GetEntries(), hPulseECalHCalAdcTime->GetBinContent(0), hPulseECalHCalAdcTime->GetBinContent(nBins+1))
-    }, true)) return;
+    }, true, false)) return;
   TCanvas* canvas = new TCanvas("cPulseECalHCalAdcTime", hPulseECalHCalAdcTime->GetTitle(), 1200, 742);
   canvas->SetCanvasSize(1200, 742);
   canvas->SetTopMargin(.10);
   canvas->SetLeftMargin(.12);
   hPulseECalHCalAdcTime->SetLineColor(kBlue+1);
   hPulseECalHCalAdcTime->SetLineWidth(2);
+  const double eventPeak=std::max(1.,hPulseECalHCalAdcTime->GetBinContent(hPulseECalHCalAdcTime->GetMaximumBin()));
+  hPulseECalHCalAdcTime->SetMinimum(0.); hPulseECalHCalAdcTime->SetMaximum(1.35*eventPeak);
   hPulseECalHCalAdcTime->Draw("HIST");
-  PulseStudySaveCanvas(canvas, directory + TString::Format("/run%d_ecal_minus_hcal_adc_time.pdf", run));
+  if (coincidence.enabled) for (double edge : {coincidence.low,coincidence.high}) {
+    auto* marker=new TLine(edge,0.,edge,eventPeak*1.05); marker->SetBit(kCanDelete); marker->SetLineColor(kRed+1); marker->SetLineStyle(2); marker->Draw();
+  }
+  auto* diagnosticNote=new TPaveText(.15,.75,.90,.89,"NDC"); diagnosticNote->SetBit(kCanDelete); diagnosticNote->SetFillColor(kWhite); diagnosticNote->SetBorderSize(0); diagnosticNote->SetTextAlign(12); diagnosticNote->SetTextSize(.024);
+  diagnosticNote->AddText(TString::Format("All good ECal events: %lld; missing HCal timing: %lld",selectedECalEvents,missingHCalEvents));
+  diagnosticNote->AddText(coincidence.enabled ? TString::Format("Before cut; dashed lines: [%.3g, %.3g] ns; %lld / %.0f timed events inside",coincidence.low,coincidence.high,withinCoincidence,hPulseECalHCalAdcTime->GetEntries()) : TString("Before cut; HCal-ECal coincidence selection disabled"));
+  diagnosticNote->Draw();
+  PulseStudySaveCanvas(canvas, directory + TString::Format("/run%d_hcal_minus_ecal_adc_time.pdf", run));
   std::cout << "[CDet ECal-HCal timing] Filled " << hPulseECalHCalAdcTime->GetEntries()
             << " events; " << missingHCalEvents << " ECal-selected events lacked an HCal cluster/time.\n";
-  // Separate pulse-matched comparison; the existing all-ECal event plot above
-  // keeps its original sign, population and display range.
+  // Separate pulse-matched comparison AFTER the common secondary coincidence cut;
+  // the all-ECal event plot above is before that cut.
   if (bar < 0) bar = config.GetValue("pulse_pixel_timing.control_bar",30);
   if (std::isnan(RxMax)) RxMax = config.GetValue("analysis.x_difference_max",NAN);
   const double dtWidth = config.GetValue("pulse_study.dt_bin_width_ns",1.);
@@ -943,6 +1000,7 @@ void plotPulseStudyECalHCalTime(
     std::cerr << "[CDet timing overlay] Reload aligned ECal/HCal/CDet vectors with the updated main macro.\n"; return;
   }
   for (size_t event=0; event<nPulseEvents; ++event) {
+    if (!coincidence.pulse(event)) continue;
     const size_t n=vPulseID[event].size();
     if (vPulseLe[event].size()!=n || vPulseLeCorr[event].size()!=n || vPulseToT[event].size()!=n || vPulseXResiduals[event].size()!=n) {
       std::cerr << "[CDet timing overlay] Misaligned pulse vectors; reload the sample.\n"; return;
@@ -958,6 +1016,7 @@ void plotPulseStudyECalHCalTime(
   }
   Long64_t candidates=0, missingTimes=0, matchedEvents=0;
   for (size_t event=0; event<nPulseEvents; ++event) {
+    if (!coincidence.pulse(event)) continue;
     const double e=vECalE[event], ecalTime=vECalAdcTime[event], hcalTime=vHCalAdcTime[event];
     if (!std::isfinite(e) || !std::isfinite(ecalTime) ||
         (energyCut && !(e>emin && (!energyMaxCut || e<emax))) || (timeCut && !(ecalTime>tmin && ecalTime<tmax))) continue;
@@ -982,7 +1041,7 @@ void plotPulseStudyECalHCalTime(
   std::vector<TString> details={
     "All three histograms contain the same selected pulses; event HCal-ECal time is repeated once per pulse. No area normalization. Missing HCal cluster/time or corrected LE excludes a pulse from all three overlay curves only.",
     "Differences: ECal ADC - corrected LE; HCal ADC - corrected LE; HCal ADC - ECal ADC + good_pulse.single_timing_center_ns. All times in ns. No extra propagation correction or fit. The shift is for display only.",
-    "No dt-window or ellipse selection. Loading eligibility/calibration/spatial requirements remain. The separate all-ECal ECal-HCal event histogram retains its original population and sign.",
+    "No dt-window or ellipse selection. Loading eligibility/calibration/spatial requirements remain. The separate all-ECal HCal-ECal event histogram is before the secondary coincidence cut.",
     TString::Format("Processed events %lld; candidate pulses %lld; unavailable timing %lld; matched events %lld; matched pulses %.0f",pulseStudyProcessedEvents,candidates,missingTimes,matchedEvents,hPulseTimingOverlay[0]->GetEntries()),
     TString::Format("Residual range [%.12g,%.12g) ns; width %.12g ns; configured display shift %+.12g ns",dtLow,dtHigh,dtWidth,shift)
   };
@@ -1027,6 +1086,8 @@ void plotPulseStudy(const char* configFile = "CDet_run6077_pulse_pixel_timing.co
     std::cerr << "[CDet pulse study] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   if (std::isnan(BinWidth)) BinWidth = config.GetValue("pulse_study.dt_bin_width_ns", 1.0);
   if (std::isnan(DtMin)) DtMin = config.GetValue("display.ecal_cdet_dt_min", -150.0);
   if (std::isnan(DtMax)) DtMax = config.GetValue("display.ecal_cdet_dt_max", 150.0);
@@ -1162,6 +1223,7 @@ void plotPulseStudy(const char* configFile = "CDet_run6077_pulse_pixel_timing.co
   // One pass through the aligned saved vectors. dt is already in ns.
   Long64_t filledPulses = 0;
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     const bool good_ECal_energy = std::isfinite(vECalE[event]) &&
         (!applyECalEnergyCut || (vECalE[event] > ECalMinE && (!applyECalEnergyMax || vECalE[event] < ECalMaxE)));
     const bool good_ECal_time = std::isfinite(vECalAdcTime[event]) &&
@@ -1353,6 +1415,9 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   if (!configFile || !configFile[0] || config.ReadFile(configFile,kEnvLocal) != 0 || config.GetValue("config.version",0) != 1) {
     std::cerr << "[CDet cut scan] Cannot read configuration with config.version: 1.\n"; return;
   }
+  const bool batchMode = config.GetValue("cut_study.batch_mode",0) != 0;
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   const int run = config.GetValue("analysis.run_number",0), bar = config.GetValue("pulse_pixel_timing.control_bar",30);
   if (thresholds.empty()) {
     const char* thresholdKey = scanToT ? "cut_study.tot_thresholds_ns" : scanRx ? "cut_study.rx_thresholds_m" : "cut_study.le_upper_thresholds_ns";
@@ -1437,18 +1502,24 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   static std::vector<TF1*> totals, sidebandSigmoids, rejectedSigmoids;
   static std::vector<TString> spectrumCanvasNames;
   static TGraphErrors *retentionGraph = nullptr, *rejectionGraph = nullptr, *tradeoffGraph = nullptr;
-  // Resolve names instead of storing canvas pointers: the user may close windows.
-  for (const auto& name : spectrumCanvasNames) delete gROOT->GetListOfCanvases()->FindObject(name);
-  spectrumCanvasNames.clear();
-  for (const char* suffix : {"Baseline","Retention","Rejection","Tradeoff"}) delete gROOT->GetListOfCanvases()->FindObject("cPulse"+prefix+suffix);
-  for (auto* hist : histograms) delete hist;
-  for (auto* hist : leHistograms) delete hist;
-  leHistograms.clear();
-  for (auto* hist : rejectedHistograms) delete hist;
-  for (auto* hist : rejectedLeHistograms) delete hist;
-  rejectedHistograms.clear(); rejectedLeHistograms.clear();
-  for (auto* functions : {&totals,&sidebandSigmoids,&rejectedSigmoids}) { for (auto* f : *functions) delete f; functions->clear(); }
-  histograms.clear(); delete retentionGraph; delete rejectionGraph; delete tradeoffGraph;
+  auto clearScanObjects = [&]() {
+    // Resolve names instead of storing canvas pointers: users may close windows.
+    for (const auto& name : spectrumCanvasNames) delete gROOT->GetListOfCanvases()->FindObject(name);
+    spectrumCanvasNames.clear();
+    for (const char* suffix : {"Baseline","Retention","Rejection","Tradeoff"}) delete gROOT->GetListOfCanvases()->FindObject("cPulse"+prefix+suffix);
+    for (auto* spectra : {&histograms,&leHistograms,&rejectedHistograms,&rejectedLeHistograms}) {
+      for (auto* hist : *spectra) delete hist;
+      spectra->clear();
+    }
+    for (auto* functions : {&totals,&sidebandSigmoids,&rejectedSigmoids}) {
+      for (auto* f : *functions) delete f;
+      functions->clear();
+    }
+    delete retentionGraph; retentionGraph = nullptr;
+    delete rejectionGraph; rejectionGraph = nullptr;
+    delete tradeoffGraph; tradeoffGraph = nullptr;
+  };
+  clearScanObjects();
   retentionGraph = new TGraphErrors(); rejectionGraph = new TGraphErrors(); tradeoffGraph = new TGraphErrors();
   retentionGraph->SetName("gPulse"+prefix+"Retention"); rejectionGraph->SetName("gPulse"+prefix+"Rejection"); tradeoffGraph->SetName("gPulse"+prefix+"Tradeoff");
   const TString totalFormula = TString::Format("gaus(0)+[3]+([4]-[3])*(x-(%.17g))/(%.17g)",countLow,countHigh-countLow);
@@ -1486,12 +1557,13 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   };
   Long64_t ecalEvents = 0;
   for (size_t event = 0; event < vPulseStudyDenominatorECalE.size(); ++event)
-    if (goodECal(vPulseStudyDenominatorECalE[event],vPulseStudyDenominatorECalTime[event])) ++ecalEvents;
+    if (coincidence.denominator(event) && goodECal(vPulseStudyDenominatorECalE[event],vPulseStudyDenominatorECalTime[event])) ++ecalEvents;
   // Store each event's (last passing threshold, histogram bin). All its pulses
   // receive one common bootstrap weight; category sums make nested scans fast.
   std::vector<std::vector<std::pair<int,int>>> eventBins;
   std::vector<Long64_t> retainedBarEvents(nCuts,0), retainedWindowEvents(nCuts,0), eventsWithRejectedPulses(nCuts,0);
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     if (!goodECal(vECalE[event],vECalAdcTime[event])) continue;
     std::vector<std::pair<int,int>> thisEvent;
     int lastEventCut = -1, lastWindowCut = -1, firstRejectedAfter = int(nCuts);
@@ -1694,6 +1766,7 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   csv.flush(); if (!csv) { std::cerr << "[CDet cut scan] CSV write failed.\n"; return; }
   TString thresholdLabel; for (double threshold : thresholds) thresholdLabel += TString::Format(" %.12g",threshold);
   std::vector<TString> details = {
+    batchMode ? "Scan batch mode ON: no plot windows; each canvas deleted after saving, scan histograms/functions/graphs released at completion; caller ROOT batch state restored." : "Scan batch mode OFF: retain scan canvases; honor caller ROOT batch state.",
     "Background/yields: falling sigmoid fitted only to sidebands. Independent Gaussian + nonnegative line fitted only in the signal/count window; its line is not subtracted. Poisson likelihood with bin integration for both fits.",
     TString::Format("Signal fit/count/exclusion [%.12g,%.12g) ns; sigma bounds %.12g..%.12g ns; minimum fit entries %d",countLow,countHigh,sigmaMin,sigmaMax,minEntries),
     TString::Format("Sigmoid fit [%.12g,%.12g) and [%.12g,%.12g) ns; signal bins excluded from likelihood and chi2. Solid curve inside signal window is interpolation only.",bgLow,countLow,countHigh,bgHigh),
@@ -1703,7 +1776,7 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     "N is the observed count in the signal window; B is the sideband sigmoid integral over that window divided by bin width; S=N-B. No clipping. A failed signal-shape fit does not veto an otherwise usable sigmoid yield.",
     TString::Format("Poisson(1) event bootstrap: %d replicas, seed %d; shared weights across every threshold, entire events kept together. Errors need at least %zu valid replicas. Missing errors are NaN; such points are omitted from error-bar graphs.",BootstrapSamples,seed,minimumReplicas),
     "Bootstrap errors are statistical only. Fit/model/range dependence must be assessed separately. Pearson chi2/ndf is a diagnostic, not an automatic goodness-of-fit acceptance rule.",
-    "No extra y timing correction. No dt/ellipse preselection. dt windows constrain counting/fits, not the histogram fill. No HCal timing cut.",
+    "No extra y timing correction. No dt/ellipse preselection. dt windows constrain counting/fits, not the histogram fill. The common secondary HCal-ECal coincidence cut applies when enabled.",
     TString::Format("Processed ROOT events %lld; secondary-selected ECal events %lld; bar-contributing events %zu; display [%.12g,%.12g] ns, bin width %.12g ns",pulseStudyProcessedEvents,ecalEvents,eventBins.size(),DtMin,DtMax,BinWidth),
     "Scan axis: "+key+"; thresholds ("+unit+"):"+thresholdLabel,
     TString::Format("Loose baseline: ToT > 0 and ToT >= %.12g ns; |rx| <= %.12g m; %.12g < raw LE < %.12g ns. Vary only the named axis; efficiency is relative pulse-signal retention, S/S0.",baselineToT,baselineRx,LeMin,LeMax),
@@ -1713,7 +1786,7 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     "events_with_rejected_pulses includes partially retained events; it is not lost_bar_events. Signal-window candidates include background and are not truth-tagged signal. Sideband rejection is an observed-count proxy, not fitted background rejection.",
     "Rejected dt spectra receive their own sideband-only sigmoid fit with the same signal exclusion. rejected_window_excess=N_rejected_window-B_rejected_window is a model-dependent pulse diagnostic, not a count of genuine lost events; no statistical error is estimated for this diagnostic. Empty rejected samples have exactly zero counts/excess with no fit. Insufficient/failed fits stay unavailable. No subtraction of two fitted curves is used.",
     "Observed survival fractions describe this sample without model fits or bootstrap; no uncertainty bars or absolute detector-efficiency interpretation. Existing fitted retention/rejection and bootstrap outputs remain available as separate diagnostics.",
-    "combined_cut_summary.pdf compares observed event/window-pulse retention with fitted S/S0, and observed sideband rejection with fitted 1-B/B0. These have different populations/denominators; they are not averaged into a score. Fitted error bars use the existing event bootstrap; unavailable-error points are omitted when bootstrap is requested. Values outside [0,1] remain visible as model diagnostics. Per-cut retained/rejected plots report both methods; rejected excess has no uncertainty estimate.",
+    "observed_cut_survival.pdf overlays observed baseline fractions with fitted S/S0. Each observed metric uses its own loose-baseline denominator, not all ECal events. Window counts include background. Fitted bars use the existing event bootstrap; missing-error points are omitted when bootstrap is requested. Ratios outside [0,1] remain visible. Titles, legends, fit diagnostics and selections are below the data pad. The old combined_cut_summary.pdf is no longer produced.",
     "Exploratory study: no automatic best-cut selection, holdout validation, or absolute detector-efficiency claim. Each run has its own baseline."
   };
   for (const TString& file : pulseStudyInputFiles) details.push_back("Input ROOT file: "+file);
@@ -1721,9 +1794,17 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
       energyCut ? PulseStudyEnergyCutLabel(emin,emax,energyMaxCut) : TString("No secondary ECal energy cut."),
       timeCut ? TString::Format("Secondary ECal time: %.12g < t < %.12g ns",tmin,tmax) : TString("No secondary ECal time cut."),
       TString::Format("Control bar %d; finite stored dt and rx; baseline %.12g < raw LE < %.12g ns, ToT > 0 and >= %.12g ns, abs(rx) <= %.12g m; no upper ToT bound. Scan varies only %s.",bar,LeMin,LeMax,baselineToT,baselineRx,key.Data()),
-      "Other pulse_study pulse/dt/ellipse switches are not applied by this routine. ECal denominator includes zero-CDet events."
+      "Other pulse_study pulse/dt/ellipse switches are not applied by this routine. ECal denominator includes zero-CDet events passing the same secondary coincidence cut."
     },details)) return;
   if (config.WriteFile(directory+"/scan_config_snapshot.conf",kEnvAll) != 0) { std::cerr << "[CDet cut scan] Cannot save configuration snapshot.\n"; return; }
+  // Limit the global ROOT mode change to rendering, including exceptional exits.
+  struct ScanBatchGuard {
+    bool previous;
+    explicit ScanBatchGuard(bool enable) : previous(gROOT->IsBatch()) {
+      if (enable) gROOT->SetBatch(kTRUE);
+    }
+    ~ScanBatchGuard() { gROOT->SetBatch(previous); }
+  } batchGuard(batchMode);
   PulseStudyPreparePlotCuts(routine,config);
   auto setPlotCuts = [&](size_t cut, bool dtPlot) {
     pulseStudyPlotSecondaryPosition = TString::Format("|rx| #leq %.3g m",scanRx ? thresholds[cut] : baselineRx);
@@ -1732,10 +1813,74 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     if (dtPlot) pulseStudyPlotSecondaryTiming += TString::Format("; signal dt [%.3g, %.3g) ns",countLow,countHigh);
     else pulseStudyPlotSecondaryTiming += "; no dt selection";
   };
+  // Put annotations in a separate lower pad so the data panel can be cropped.
+  // Preserve draw options and ROOT ownership when moving existing primitives.
+  auto saveScanCanvas = [&](TCanvas* canvas, const TString& filename) {
+    std::vector<std::pair<TObject*,TString>> objects;
+    int rows = 0;
+    TIter next(canvas->GetListOfPrimitives());
+    while (auto* object = next()) {
+      objects.emplace_back(object,next.GetOption());
+      if (auto* legend = dynamic_cast<TLegend*>(object)) rows += legend->GetNRows();
+      else if (auto* text = dynamic_cast<TPaveText*>(object)) rows += text->GetListOfLines()->GetSize();
+      else if (dynamic_cast<TLatex*>(object)) ++rows;
+    }
+    for (const auto& item : objects) canvas->GetListOfPrimitives()->Remove(item.first);
+    canvas->SetCanvasSize(1200,1000);
+    canvas->cd();
+    const double fraction = std::min(.48,std::max(.18,.09+.026*rows));
+    auto* data = new TPad(TString(canvas->GetName())+"Data","Data",0.,fraction,1.,1.);
+    data->SetNumber(1); data->SetBit(kCanDelete);
+    data->SetTopMargin(.035); data->SetBottomMargin(.15); data->SetLeftMargin(.12); data->SetRightMargin(.04); data->Draw();
+    auto* info = new TPad(TString(canvas->GetName())+"Info","Annotations",0.,0.,1.,fraction);
+    info->SetNumber(2); info->SetBit(kCanDelete); info->Draw();
+    info->cd();
+    auto* heading = new TLatex(.04,.89,canvas->GetTitle());
+    heading->SetNDC(); heading->SetTextFont(43); heading->SetTextSize(22);
+    heading->SetBit(kCanDelete); heading->Draw();
+    double top = .78;
+    const double row = .72/std::max(1,rows);
+    for (const auto& item : objects) {
+      TObject* object = item.first;
+      auto* legend = dynamic_cast<TLegend*>(object);
+      auto* text = dynamic_cast<TPaveText*>(object);
+      auto* latex = dynamic_cast<TLatex*>(object);
+      if (legend || text) {
+        info->cd();
+        const int count = legend ? legend->GetNRows() : text->GetListOfLines()->GetSize();
+        const double bottom = top-row*count;
+        auto* box = static_cast<TPave*>(object);
+        box->SetX1NDC(.04); box->SetX2NDC(.97); box->SetY1NDC(bottom); box->SetY2NDC(top);
+        // Previously painted TPaves also cache user coordinates; reset both.
+        box->SetX1(.04); box->SetX2(.97); box->SetY1(bottom); box->SetY2(top);
+        if (legend) {
+          legend->SetTextFont(43); legend->SetTextSize(18); legend->SetFillStyle(0); legend->SetMargin(.12);
+          for (auto* entry : *legend->GetListOfPrimitives()) {
+            auto* label = static_cast<TLegendEntry*>(entry); label->SetTextFont(43); label->SetTextSize(18);
+          }
+        } else {
+          text->SetTextFont(43); text->SetTextSize(18); text->SetMargin(0.);
+          for (auto* entry : *text->GetListOfLines()) {
+            auto* label = static_cast<TText*>(entry); label->SetTextFont(43); label->SetTextSize(18);
+          }
+        }
+        object->Draw(item.second); top = bottom;
+      } else if (latex) {
+        info->cd(); latex->SetNDC(); latex->SetX(.04); latex->SetY(top-.8*row);
+        latex->SetTextFont(43); latex->SetTextSize(18); latex->Draw(); top -= row;
+      } else {
+        data->cd();
+        if (auto* hist = dynamic_cast<TH1*>(object)) hist->SetTitle("");
+        object->Draw(item.second);
+      }
+    }
+    PulseStudySaveCanvas(canvas,filename);
+    if (batchMode) delete canvas;
+  };
   auto drawSpectrum = [&](size_t cut, TCanvas* canvas, const TString& filename) {
     canvas->cd(); canvas->SetTopMargin(.10); canvas->SetLeftMargin(.12);
     auto* h = histograms[cut]; const double peakHeight = std::max(1.,h->GetBinContent(h->GetMaximumBin()));
-    h->SetMinimum(0.); h->SetMaximum(peakHeight*1.9); h->Draw("HIST");
+    h->SetMinimum(0.); h->SetMaximum(peakHeight*1.15); h->Draw("HIST");
     TLegend* legend = new TLegend(.15,.68,.87,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.025);
     legend->AddEntry(h,"Observed pulses","l");
     if (signalStatus[cut] == "ok") {
@@ -1752,10 +1897,9 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     legend->Draw();
     for (double edge : {countLow,countHigh}) { auto* line = new TLine(edge,0.,edge,peakHeight*1.05); line->SetBit(kCanDelete); line->SetLineStyle(2); line->SetLineColor(kGray+2); line->Draw(); }
     setPlotCuts(cut,true);
-    PulseStudySaveCanvas(canvas,filename);
+    saveScanCanvas(canvas,filename);
   };
-  // Keep every threshold's spectrum available, just like the summary canvases.
-  // Honor the caller's batch state; interactive ROOT gets one window per cut.
+  // Interactive scans retain canvases; batch scans save and delete them one at a time.
   for (size_t cut = 0; cut < nCuts; ++cut) {
     const TString name = cut == 0 ? "cPulse"+prefix+"Baseline" : TString::Format("cPulse%sSpectrum_%02zu",prefix.Data(),cut);
     spectrumCanvasNames.push_back(name);
@@ -1765,12 +1909,12 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     drawSpectrum(cut,canvas,directory+stem+".pdf");
     const TString compareName = TString::Format("cPulse%sRetainedRejected_%02zu",prefix.Data(),cut);
     spectrumCanvasNames.push_back(compareName);
-    auto* compareCanvas = new TCanvas(compareName,cutLabel(cut)+": retained and rejected",1200,850);
+    auto* compareCanvas = new TCanvas(compareName,PulseStudyRunLabel(config,run)+TString::Format(", bar %d: ",bar)+cutLabel(cut)+" - retained and rejected",1200,850);
     compareCanvas->SetCanvasSize(1200,850); compareCanvas->SetTopMargin(.10); compareCanvas->SetLeftMargin(.12);
     auto* baseline = static_cast<TH1D*>(histograms[0]->DrawCopy("HIST"));
     baseline->SetTitle(TString::Format("%s, bar %d: %s;Stored pulse.ecal_residual (ns);Pulses / %.3g ns",PulseStudyRunLabel(config,run).Data(),bar,cutLabel(cut).Data(),BinWidth));
     const double peak = std::max(1.,histograms[0]->GetBinContent(histograms[0]->GetMaximumBin()));
-    baseline->SetMinimum(0.); baseline->SetMaximum(2.4*peak); baseline->SetLineColor(kGray+2);
+    baseline->SetMinimum(0.); baseline->SetMaximum(1.15*peak); baseline->SetLineColor(kGray+2);
     auto* retained = static_cast<TH1D*>(histograms[cut]->DrawCopy("HIST SAME"));
     retained->SetLineColor(kBlue+1); retained->SetLineWidth(2);
     rejectedHistograms[cut]->Draw("HIST SAME");
@@ -1802,13 +1946,13 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     countLabel->AddText(std::isfinite(rejectedExcess[cut]) ? TString::Format("Rejected window excess N-B = %.1f pulses (model-dependent; no error estimate)",rejectedExcess[cut]) : TString("Rejected window excess unavailable: ")+rejectedStatus[cut]);
     countLabel->Draw();
     for (double edge : {countLow,countHigh}) { auto* line = new TLine(edge,0.,edge,peak*1.05); line->SetBit(kCanDelete); line->SetLineStyle(2); line->SetLineColor(kGray+2); line->Draw(); }
-    setPlotCuts(cut,true); PulseStudySaveCanvas(compareCanvas,directory+stem+"_retained_rejected_dt.pdf");
+    setPlotCuts(cut,true); saveScanCanvas(compareCanvas,directory+stem+"_retained_rejected_dt.pdf");
     const TString leName = TString::Format("cPulse%sRawLE_%02zu",prefix.Data(),cut);
     spectrumCanvasNames.push_back(leName);
     auto* leCanvas = new TCanvas(leName,leHistograms[cut]->GetTitle(),1200,742);
     leCanvas->SetCanvasSize(1200,742); leCanvas->SetTopMargin(.10); leCanvas->SetLeftMargin(.12);
     auto* h = leHistograms[cut];
-    const double ymax = 1.5*std::max(1.,leHistograms[0]->GetBinContent(leHistograms[0]->GetMaximumBin()));
+    const double ymax = 1.15*std::max(1.,leHistograms[0]->GetBinContent(leHistograms[0]->GetMaximumBin()));
     h->SetMinimum(0.); h->SetMaximum(ymax);
     // Let the baseline copy establish the common axes, then overlay the cut.
     // Drawing the selected histogram twice can distort ROOT's overlay axes.
@@ -1827,14 +1971,14 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
       auto* line = new TLine(edge,0.,edge,ymax*.70); line->SetBit(kCanDelete); line->SetLineStyle(2); line->SetLineColor(kGray+2); line->Draw();
     }
     setPlotCuts(cut,false);
-    PulseStudySaveCanvas(leCanvas,directory+stem+"_raw_le.pdf");
+    saveScanCanvas(leCanvas,directory+stem+"_raw_le.pdf");
   }
   setPlotCuts(0,true);
   pulseStudyPlotSecondaryTiming += "; "+key+" scan (see thresholds)";
   auto drawGraph = [&](TGraphErrors* graph, const char* name, const char* title, const char* axes, const char* filename) {
     const TString label = PulseStudyRunLabel(config,run)+TString::Format(", bar %d: ",bar)+title;
     TCanvas* canvas = new TCanvas(name,label,1200,742); canvas->SetCanvasSize(1200,742); canvas->SetTopMargin(.10); canvas->SetLeftMargin(.12);
-    graph->SetTitle(label+";"+axes); graph->SetMarkerStyle(20); graph->SetMarkerColor(kBlue+1); graph->SetLineColor(kBlue+1);
+    graph->SetTitle(TString(";")+axes); graph->SetMarkerStyle(20); graph->SetMarkerColor(kBlue+1); graph->SetLineColor(kBlue+1);
     if (graph->GetN()) {
       double low = 0., high = 1., xlow = graph == tradeoffGraph ? 0. : std::min(thresholds.front(),thresholds.back()), xhigh = graph == tradeoffGraph ? 1. : std::max(thresholds.front(),thresholds.back());
       for (int point = 0; point < graph->GetN(); ++point) {
@@ -1850,7 +1994,7 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     else { auto* text = new TPaveText(.15,.4,.85,.65,"NDC"); text->SetBit(kCanDelete); text->SetFillColor(kWhite); text->AddText("No usable estimates with the requested uncertainties; see CSV fit statuses."); text->Draw(); }
     auto* note = new TLatex(.35,.84,BootstrapSamples ? "Exploratory: statistical errors only" : "Preview: statistical errors unavailable");
     note->SetNDC(); note->SetTextFont(42); note->SetTextSize(.025); note->SetBit(kCanDelete); note->Draw();
-    PulseStudySaveCanvas(canvas,directory+"/"+filename);
+    saveScanCanvas(canvas,directory+"/"+filename);
   };
   drawGraph(retentionGraph,"cPulse"+prefix+"Retention","relative signal retention",scanAxis+";S / S_{0}","signal_retention_vs_"+key+".pdf");
   drawGraph(rejectionGraph,"cPulse"+prefix+"Rejection","background rejection",scanAxis+";1 - B / B_{0}","background_rejection_vs_"+key+".pdf");
@@ -1858,12 +2002,20 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
   // Fit-independent accounting stays available even if a background fit fails.
   const TString survivalName = "cPulse"+prefix+"ObservedSurvival";
   spectrumCanvasNames.push_back(survivalName);
-  auto* survivalCanvas = new TCanvas(survivalName,"Observed cut survival",1200,742);
+  auto* survivalCanvas = new TCanvas(survivalName,PulseStudyRunLabel(config,run)+TString::Format(", bar %d: observed fractions and fitted signal retention",bar),1200,742);
   survivalCanvas->SetCanvasSize(1200,742); survivalCanvas->SetTopMargin(.10); survivalCanvas->SetLeftMargin(.12);
   const double xlow = std::min(thresholds.front(),thresholds.back()), xhigh = std::max(thresholds.front(),thresholds.back());
   const double xpad = .04*std::max(1.e-3,xhigh-xlow);
-  survivalCanvas->DrawFrame(xlow-xpad,0.,xhigh+xpad,1.8,
-      PulseStudyRunLabel(config,run)+TString::Format(", bar %d: observed cut survival;",bar)+scanAxis+";Observed fraction");
+  auto* fitted = static_cast<TGraphErrors*>(retentionGraph->Clone("gPulse"+prefix+"ObservedFittedRetention"));
+  fitted->SetBit(kCanDelete); fitted->SetMarkerStyle(29); fitted->SetMarkerSize(1.5);
+  fitted->SetMarkerColor(kBlack); fitted->SetLineColor(kBlack); fitted->SetLineWidth(2);
+  double low = 0., high = 1.;
+  for (int point = 0; point < fitted->GetN(); ++point) {
+    low = std::min(low,fitted->GetPointY(point)-fitted->GetErrorY(point));
+    high = std::max(high,fitted->GetPointY(point)+fitted->GetErrorY(point));
+  }
+  survivalCanvas->DrawFrame(xlow-xpad,low-.04*(high-low),xhigh+xpad,high+.06*(high-low),
+      TString(";")+scanAxis+";Fraction / fitted ratio");
   auto* survivalLegend = new TLegend(.15,.69,.88,.89);
   survivalLegend->SetBit(kCanDelete); survivalLegend->SetBorderSize(0); survivalLegend->SetTextSize(.024);
   for (int metric = 0; metric < 4; ++metric) {
@@ -1879,67 +2031,24 @@ void PulseStudyScanCut(const char* configFile, const char* outputTag,
     }
     graph->Draw("PL SAME");
     survivalLegend->AddEntry(graph,metric == 0 ? "Bar events retained (any surviving pulse)" :
-        metric == 1 ? "Signal-window events retained (any surviving window pulse)" :
-        metric == 2 ? "Signal-window pulses retained" : "Sideband pulses rejected (observed proxy)","lp");
+        metric == 1 ? "Window events retained (at least one window pulse)" :
+        metric == 2 ? "Window pulses retained (counts every pulse)" : "Sideband pulses rejected (observed proxy)","lp");
   }
+  if (fitted->GetN()) {
+    fitted->Draw("PZ SAME"); survivalLegend->AddEntry(fitted,"Fitted pulse-signal retention S/S_{0}","lp");
+  } else { survivalLegend->AddEntry((TObject*)nullptr,"Fitted S/S_{0}: unavailable",""); delete fitted; }
   survivalLegend->Draw();
-  auto* observedNote = new TLatex(.16,.64,"Observed counts only; signal window includes background; no fit uncertainties");
-  observedNote->SetNDC(); observedNote->SetTextFont(42); observedNote->SetTextSize(.022); observedNote->SetBit(kCanDelete); observedNote->Draw();
-  PulseStudySaveCanvas(survivalCanvas,directory+"/observed_cut_survival.pdf");
-  // Put the two complementary methods together without equating pulse excess
-  // retention with observed event survival or inventing a combined score.
-  const TString combinedName = "cPulse"+prefix+"CombinedSummary";
-  spectrumCanvasNames.push_back(combinedName);
-  auto* combinedCanvas = new TCanvas(combinedName,"Observed and fitted cut summary",1600,850);
-  combinedCanvas->SetCanvasSize(1600,850); combinedCanvas->Divide(2,1);
-  for (int panel = 0; panel < 2; ++panel) {
-    combinedCanvas->cd(panel+1); gPad->SetTopMargin(.10); gPad->SetLeftMargin(.13); gPad->SetRightMargin(.04);
-    std::vector<TGraphErrors*> observedGraphs;
-    for (int metric = 0; metric < (panel == 0 ? 3 : 1); ++metric) {
-      auto* graph = new TGraphErrors(); graph->SetBit(kCanDelete);
-      graph->SetName(TString::Format("gPulse%sCombinedObserved_%d_%d",prefix.Data(),panel,metric));
-      const int color = panel ? kGreen+2 : metric == 0 ? kBlue+1 : metric == 1 ? kRed+1 : kMagenta+1;
-      graph->SetMarkerStyle(24+metric); graph->SetMarkerColor(color); graph->SetLineColor(color);
-      for (size_t cut = 0; cut < nCuts; ++cut) {
-        const double value = panel ? observedFraction(sidebandPulses[0]-sidebandPulses[cut],sidebandPulses[0]) :
-            metric == 0 ? observedFraction(retainedBarEvents[cut],retainedBarEvents[0]) :
-            metric == 1 ? observedFraction(retainedWindowEvents[cut],retainedWindowEvents[0]) : observedFraction(observed[cut],observed[0]);
-        if (std::isfinite(value)) graph->SetPoint(graph->GetN(),thresholds[cut],value);
-      }
-      observedGraphs.push_back(graph);
-    }
-    auto* fitted = static_cast<TGraphErrors*>((panel ? rejectionGraph : retentionGraph)->Clone(
-        TString::Format("gPulse%sCombinedFitted_%d",prefix.Data(),panel)));
-    fitted->SetBit(kCanDelete); fitted->SetMarkerStyle(20); fitted->SetMarkerColor(kBlack); fitted->SetLineColor(kBlack); fitted->SetLineWidth(2);
-    double low = 0., high = 1.;
-    for (int point = 0; point < fitted->GetN(); ++point) {
-      low = std::min(low,fitted->GetPointY(point)-fitted->GetErrorY(point));
-      high = std::max(high,fitted->GetPointY(point)+fitted->GetErrorY(point));
-    }
-    const double span = high-low;
-    auto* frame = gPad->DrawFrame(xlow-xpad,low-.04*span,xhigh+xpad,high+.85*span,
-        PulseStudyRunLabel(config,run)+TString::Format(", bar %d: ",bar)+(panel ? "rejection" : "retention")+";"+scanAxis+";Fraction / fitted ratio");
-    frame->GetYaxis()->SetTitleOffset(1.45);
-    auto* legend = new TLegend(.16,.70,.94,.89); legend->SetBit(kCanDelete); legend->SetBorderSize(0); legend->SetTextSize(.026);
-    for (size_t metric = 0; metric < observedGraphs.size(); ++metric) {
-      auto* graph = observedGraphs[metric];
-      const TString label = panel ? "Observed sideband pulses rejected" : metric == 0 ? "Observed bar events retained" : metric == 1 ? "Observed window events retained" : "Observed window pulses retained";
-      if (graph->GetN()) { graph->Draw("PL SAME"); legend->AddEntry(graph,label,"lp"); }
-      else { legend->AddEntry((TObject*)nullptr,label+": unavailable",""); delete graph; }
-    }
-    const TString fitLabel = panel ? "Fitted background rejection: 1-B/B_{0}" : "Fitted pulse-signal retention: S/S_{0}";
-    if (fitted->GetN()) { fitted->Draw("PZ SAME"); legend->AddEntry(fitted,fitLabel,"lp"); }
-    else { legend->AddEntry((TObject*)nullptr,fitLabel+": unavailable",""); delete fitted; }
-    legend->Draw();
-    auto* note = new TPaveText(.16,.60,.95,.69,"NDC"); note->SetBit(kCanDelete); note->SetFillColor(kWhite); note->SetBorderSize(0); note->SetTextAlign(12); note->SetTextSize(.023);
-    note->AddText(panel ? "Observed sidebands and fitted window background differ." : "Observed counts include background; fitted yields count pulses.");
-    note->AddText(BootstrapSamples ? "Fit bars: bootstrap statistics only; missing-error points omitted." : "Preview: fitted statistical errors unavailable.");
-    note->AddText("Model validation required; not absolute detector efficiency."); note->Draw();
-  }
-  PulseStudySaveCanvas(combinedCanvas,directory+"/combined_cut_summary.pdf");
+  auto* observedNote = new TPaveText(.15,.52,.95,.68,"NDC");
+  observedNote->SetBit(kCanDelete); observedNote->SetFillColor(kWhite); observedNote->SetBorderSize(0); observedNote->SetTextAlign(12);
+  observedNote->AddText(TString::Format("Window: [%.3g, %.3g) ns in ECal-CDet dt; observed window counts include background.",countLow,countHigh));
+  observedNote->AddText("Each ratio uses its own loose-baseline count; S = window pulses minus fitted background.");
+  observedNote->AddText(BootstrapSamples ? "S/S_{0} bars: bootstrap statistics only; observed fractions have no error bars." : "Preview: statistical errors unavailable; these ratios are not detector efficiencies.");
+  observedNote->Draw();
+  saveScanCanvas(survivalCanvas,directory+"/observed_cut_survival.pdf");
   std::cout << "[CDet cut scan] Saved " << nCuts << " retained dt, retained/rejected dt, and raw-LE spectra; fitted and observed summaries, CSV, cuts and config snapshot to " << directory << '\n'
-            << "  Kept three spectrum canvases per threshold and five summary canvases (visible in interactive ROOT).\n"
+            << (batchMode ? "  Batch mode: plots saved without retaining canvases.\n" : "  Kept three spectrum canvases per threshold and four summary canvases (visible in interactive ROOT).\n")
             << "  Baseline signal " << signal[0] << ", background " << background[0] << "; estimates require background-model validation.\n";
+  if (batchMode) clearScanObjects();
 }
 
 // Empty thresholds use the corresponding config list. Bootstrap=0 is preview only.
@@ -1985,6 +2094,8 @@ void getBarSigma(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf"
     std::cerr << "[CDet pulse bar summary] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   if (std::isnan(BinWidth)) BinWidth = config.GetValue("pulse_study.dt_bin_width_ns", 1.0);
   if (std::isnan(DtMin)) DtMin = config.GetValue("display.ecal_cdet_dt_min", -150.0);
   if (std::isnan(DtMax)) DtMax = config.GetValue("display.ecal_cdet_dt_max", 150.0);
@@ -2061,6 +2172,7 @@ void getBarSigma(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf"
   // With the switch off, these vectors are not required or accessed.
   if (ApplyYCorrection) {
     for (size_t event = 0; event < vPulseID.size(); ++event) {
+      if (!coincidence.pulse(event)) continue;
       for (size_t hit = 0; hit < vPulseID[event].size(); ++hit) {
         const double id = vPulseID[event][hit];
         if (!std::isfinite(id) || id < yCorrectionBar * pixelsPerBar ||
@@ -2173,6 +2285,7 @@ void getBarSigma(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf"
       vPulseStudyDenominatorECalE.size() == vPulseStudyDenominatorECalTime.size();
   if (denominatorAvailable) {
     for (size_t event = 0; event < vPulseStudyDenominatorECalE.size(); ++event) {
+      if (!coincidence.denominator(event)) continue;
       const double e = vPulseStudyDenominatorECalE[event], t = vPulseStudyDenominatorECalTime[event];
       if (std::isfinite(e) && std::isfinite(t) &&
           (!applyECalEnergyCut || (e > ECalMinE && (!applyECalEnergyMax || e < ECalMaxE))) &&
@@ -2184,6 +2297,7 @@ void getBarSigma(const char* configFile = "CDet_run6077_pulse_pixel_timing.conf"
   // One pass through the aligned saved vectors. dt is already in ns.
   Long64_t filledPulses = 0;
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     const bool good_ECal_energy = std::isfinite(vECalE[event]) &&
         (!applyECalEnergyCut || (vECalE[event] > ECalMinE && (!applyECalEnergyMax || vECalE[event] < ECalMaxE)));
     const bool good_ECal_time = std::isfinite(vECalAdcTime[event]) &&
@@ -2499,6 +2613,8 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     std::cerr << "[CDet pulse bar summary] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   if (std::isnan(BinWidth)) BinWidth = config.GetValue("pulse_study.dt_bin_width_ns", 1.0);
   if (std::isnan(DtMin)) DtMin = config.GetValue("display.ecal_cdet_dt_min", -150.0);
   if (std::isnan(DtMax)) DtMax = config.GetValue("display.ecal_cdet_dt_max", 150.0);
@@ -2588,6 +2704,7 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
   }
   // Projected y is now needed even with the optional correction switched off.
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     if (event >= vECalYProjection.size() || vECalYProjection[event].size() != vPulseID[event].size()) {
       std::cerr << "[CDet pulse bar summary] Missing/misaligned projected ECal y; rerun main analysis.\n";
       return;
@@ -2606,6 +2723,7 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
     }
     // Validate before replacing plots; include the fixed bar-30 ECal-time diagnostic.
     for (size_t event = 0; event < vPulseID.size(); ++event) {
+      if (!coincidence.pulse(event)) continue;
       for (size_t hit = 0; hit < vPulseID[event].size(); ++hit) {
         const double id = vPulseID[event][hit];
         if (!std::isfinite(id) || id < 0 || id >= numBars*pixelsPerBar || std::floor(id) != id) continue;
@@ -2799,6 +2917,7 @@ void plotPulseStudyBars(const char* configFile = "CDet_run6077_pulse_pixel_timin
   // One pass through the aligned saved vectors. dt is already in ns.
   Long64_t filledPulses = 0;
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     const bool good_ECal_energy = std::isfinite(vECalE[event]) &&
         (!applyECalEnergyCut || (vECalE[event] > ECalMinE && (!applyECalEnergyMax || vECalE[event] < ECalMaxE)));
     const bool good_ECal_time = std::isfinite(vECalAdcTime[event]) &&
@@ -3158,6 +3277,8 @@ void plotPulseStudyPositions(const char* configFile = "CDet_run6077_pulse_pixel_
     std::cerr << "[CDet pulse positions] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   if (studyBar == -1) studyBar = config.GetValue("pulse_pixel_timing.study_bar", 19);
   if (controlBar == -1) controlBar = config.GetValue("pulse_pixel_timing.control_bar", 30);
   if (std::isnan(PositionBinWidth)) PositionBinWidth = config.GetValue("pulse_study.position_bin_width_m", 0.005);
@@ -3260,6 +3381,7 @@ void plotPulseStudyPositions(const char* configFile = "CDet_run6077_pulse_pixel_
   // One pass through the aligned saved vectors. dt is already in ns.
   Long64_t filledPulses = 0;
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     const bool good_ECal_energy = std::isfinite(vECalE[event]) &&
         (!applyECalEnergyCut || (vECalE[event] > ECalMinE && (!applyECalEnergyMax || vECalE[event] < ECalMaxE)));
     const bool good_ECal_time = std::isfinite(vECalAdcTime[event]) &&
@@ -3345,6 +3467,8 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
     std::cerr << "[CDet position correlations] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   if (controlBar == -1) controlBar = config.GetValue("pulse_pixel_timing.control_bar", 30);
   if (std::isnan(PositionBinWidth)) PositionBinWidth = config.GetValue("pulse_study.position_bin_width_m", 0.005);
   if (std::isnan(PositionMin)) PositionMin = config.GetValue("pulse_study.position_min_m", -1.6);
@@ -3420,6 +3544,7 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
     return;
   }
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     for (const auto* values : {&vPulseX, &vPulseXCorr, &vPulseY, &vECalXProjection, &vECalYProjection}) {
       if (event >= values->size() || (*values)[event].size() != vPulseID[event].size()) {
         std::cerr << "[CDet position correlations] Position vectors are not event/hit aligned; rerun main analysis.\n";
@@ -3581,6 +3706,7 @@ void plotPulseStudyPositionCorrelations(const char* configFile = "CDet_run6077_p
   // One pass through the aligned saved vectors. dt is already in ns.
   Long64_t filledPulses = 0;
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     const bool good_ECal_energy = std::isfinite(vECalE[event]) &&
         (!applyECalEnergyCut || (vECalE[event] > ECalMinE && (!applyECalEnergyMax || vECalE[event] < ECalMaxE)));
     const bool good_ECal_time = std::isfinite(vECalAdcTime[event]) &&
@@ -4325,6 +4451,8 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
   if (!configFile || !configFile[0] || config.ReadFile(configFile, kEnvLocal) != 0 || config.GetValue("config.version", 0) != 1) {
     std::cerr << "[CDet event maps] Cannot read configuration with config.version: 1.\n"; return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   const bool energyCut = config.GetValue("pulse_study.apply_ecal_energy_cut", 1) != 0;
   const bool energyMaxCut = config.GetValue("pulse_study.apply_ecal_energy_max", 0) != 0;
   const bool timeCut = config.GetValue("pulse_study.apply_ecal_time_cut", 0) != 0;
@@ -4455,7 +4583,7 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
       ecalMapYBins, ecalMapYMin, ecalMapYUpper, ecalMapXBins, ecalMapXMin, ecalMapXUpper);
   hPulseECalMap->SetDirectory(nullptr); hPulseECalMap->SetStats(false);
   for (size_t event = 0; event < nECalEvents; ++event) {
-    if (!goodECalValues(vPulseStudyDenominatorECalE[event], vPulseStudyDenominatorECalTime[event])) continue;
+    if (!coincidence.denominator(event) || !goodECalValues(vPulseStudyDenominatorECalE[event], vPulseStudyDenominatorECalTime[event])) continue;
     const double x = vPulseStudyDenominatorECalX[event], y = vPulseStudyDenominatorECalY[event];
     if (std::isfinite(x) && std::isfinite(y)) hPulseECalMap->Fill(y,x);
   }
@@ -4490,7 +4618,7 @@ void plotPulseStudyEventMaps(Long64_t eventIndex = -1,
         std::cerr << "[CDet event maps] Pulse vectors are not event/hit aligned; reload.\n"; return;
       }
   }
-  auto goodECal = [&](size_t event) { return goodECalValues(vECalE[event], vECalAdcTime[event]); };
+  auto goodECal = [&](size_t event) { return coincidence.pulse(event) && goodECalValues(vECalE[event], vECalAdcTime[event]); };
   if (eventIndex == -1) {
     for (size_t event = 0; event < nEvents; ++event) if (goodECal(event)) { eventIndex = event; break; }
   }
@@ -4630,6 +4758,8 @@ void extractBarOffsets(bool viewOnly = true, int myBar = 0, const std::vector<in
     std::cerr << "[CDet pulse offsets] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
 
   const int controlBar = config.GetValue("pulse_pixel_timing.control_bar", 30);
   if (myBar < 0 || myBar >= numBars || controlBar < 0 || controlBar >= numBars) {
@@ -4738,6 +4868,7 @@ void extractBarOffsets(bool viewOnly = true, int myBar = 0, const std::vector<in
 
   Int_t nevents = vECalAdcTime.size();
   for (Int_t ev = 0; ev < nevents; ev++){
+    if (!coincidence.pulse(ev)) continue;
     Int_t nhits = vPulseID[ev].size();
     double ECalT = vECalAdcTime[ev];
     if (!std::isfinite(ECalT) || ((ECalT < ECalMinT || ECalT > ECalMaxT))) continue; //apply ECal time cut
@@ -5053,6 +5184,8 @@ void plotPulseStudyBackground(const char* configFile = "CDet_run6077_pulse_pixel
     std::cerr << "[CDet pulse background] Cannot read configuration with config.version: 1.\n";
     return;
   }
+  const PulseStudyCoincidenceCut coincidence(config);
+  if (!coincidence.valid()) return;
   if (studyBar == -1) studyBar = config.GetValue("pulse_pixel_timing.study_bar", 19);
   if (controlBar == -1) controlBar = config.GetValue("pulse_pixel_timing.control_bar", 30);
   if (controlPixel == -1) controlPixel = config.GetValue("pulse_pixel_timing.control_pixel", 9);
@@ -5228,6 +5361,7 @@ void plotPulseStudyBackground(const char* configFile = "CDet_run6077_pulse_pixel
 
   Long64_t multiplePulseEvents = 0, singlePulseEvents = 0;
   for (size_t event = 0; event < vPulseID.size(); ++event) {
+    if (!coincidence.pulse(event)) continue;
     const double e_ECal = vECalE[event];
     const double t_ECal = vECalAdcTime[event];
     const double x_ECal = vECalX[event];

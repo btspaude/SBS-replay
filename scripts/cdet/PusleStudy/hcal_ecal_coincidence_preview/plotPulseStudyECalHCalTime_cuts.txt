@@ -1,0 +1,22 @@
+Routine: plotPulseStudyECalHCalTime
+Configuration: /Users/spaubt/CDet_replay/git-repo/sbs_devel/SBS-replay/scripts/cdet/CDet_run6077_pulse_pixel_timing.conf
+Run 6077 (LH2)
+
+LOADING CUTS (recorded when the saved sample was loaded)
+Loading: E_ECal > 3 GeV (upper cut off), -5 < t_ECal < 3 ns
+ECal opportunity sample: includes events with no accepted CDet pulse; no loading CDet cuts apply.
+Secondary routines cannot recover events rejected by the loading ECal cuts.
+
+SELECTION IN THIS ROUTINE
+HCal-ECal cut OFF for this pre-cut diagnostic.
+E_ECal > 3 GeV (upper cut off)
+No secondary ECal time window.
+One entry per ECal-selected event, including events with no accepted CDet pulse.
+Require sbs.hcal.nclus > 0 and finite ECal/HCal ADC times for this histogram only.
+No CDet selection, HCal energy cut, or ECal-HCal coincidence window is applied.
+
+PLOT / FIT SETTINGS AND EXCEPTIONS
+Difference: sbs.hcal.adctime - earm.ecal.adctime, both in ns; no display shift or propagation correction. This overall event diagnostic is BEFORE the secondary coincidence cut.
+Display [-100, 100] ns; 200 bins; actual width 1 ns
+ECal-selected events 61054; missing HCal cluster/time 0; filled 61054; underflow 0; overflow 0
+Display bounds are not cuts; out-of-range values remain in flow bins.

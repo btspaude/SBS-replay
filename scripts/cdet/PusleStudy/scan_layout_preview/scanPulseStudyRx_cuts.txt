@@ -1,0 +1,67 @@
+Routine: scanPulseStudyRx
+Configuration: /Users/spaubt/CDet_replay/git-repo/sbs_devel/SBS-replay/scripts/cdet/CDet_run6077_pulse_pixel_timing.conf
+Run 6077 (LH2)
+
+LOADING CUTS (recorded when the saved sample was loaded)
+Loading: E_ECal > 3 GeV (upper cut off), -5 < t_ECal < 5 ns
+Loading: 0 < ToT (ns; upper cut off); 0 < LE < 60 ns; finite |rx| <= 1 m, |ry| <= 0.36 m; ecal_eligible and calib_valid > 0.5; replay spatial_pass not required
+Loading requires pulse.ecal_eligible and pulse.calib_valid > 0.5; spatial bounds are recorded above.
+Saved pulse events have at least one pulse passing loading cuts.
+Secondary routines cannot recover events rejected by the loading ECal cuts.
+Secondary routines cannot recover pulses rejected during loading.
+
+SELECTION IN THIS ROUTINE
+HCal-ECal: [-10, 10] ns
+Uses unshifted sbs.hcal.adctime - earm.ecal.adctime, inclusive bounds; missing HCal cluster/time rejected. Same cut applies to pulse events and ECal denominators; zero-CDet events remain eligible.
+E_ECal > 3 GeV (upper cut off)
+No secondary ECal time cut.
+Control bar 30; finite stored dt and rx; baseline 0 < raw LE < 60 ns, ToT > 0 and >= 0 ns, abs(rx) <= 1 m; no upper ToT bound. Scan varies only rx.
+Other pulse_study pulse/dt/ellipse switches are not applied by this routine. ECal denominator includes zero-CDet events passing the same secondary coincidence cut.
+
+PLOT / FIT SETTINGS AND EXCEPTIONS
+Background/yields: falling sigmoid fitted only to sidebands. Independent Gaussian + nonnegative line fitted only in the signal/count window; its line is not subtracted. Poisson likelihood with bin integration for both fits.
+Signal fit/count/exclusion [-32,-22) ns; sigma bounds 0.5..8 ns; minimum fit entries 100
+Sigmoid fit [-43,-32) and [-22,-10) ns; signal bins excluded from likelihood and chi2. Solid curve inside signal window is interpolation only.
+Falling sigmoid: A/(1+exp((t-t0)/w)); 3 parameters. A > 0 with upper bound 100*max sideband height (at least 10), -43 < t0 < -10 ns, 0.05 < w < 330 ns. Multiple starts; boundary fits flagged. Refit sigmoid in every bootstrap replica.
+Separate reduced Pearson chi2: sigmoid ndf=sideband bins-3; Gaussian+line ndf=signal bins-5. Different fitted bins, not a model ranking. A hidden turnover needs right-side constraints and range-stability checks.
+CSV background_model=falling_sigmoid; fit_status/pearson_chi2/ndf/reduced_chi2 describe the sigmoid. signal_fit_* and mean_ns/sigma_ns describe the independent signal-window fit. Legacy cut_study.fit_min_ns/max_ns are ignored.
+N is the observed count in the signal window; B is the sideband sigmoid integral over that window divided by bin width; S=N-B. No clipping. A failed signal-shape fit does not veto an otherwise usable sigmoid yield.
+Poisson(1) event bootstrap: 0 replicas, seed 6077; shared weights across every threshold, entire events kept together. Errors need at least 20 valid replicas. Missing errors are NaN; such points are omitted from error-bar graphs.
+Bootstrap errors are statistical only. Fit/model/range dependence must be assessed separately. Pearson chi2/ndf is a diagnostic, not an automatic goodness-of-fit acceptance rule.
+No extra y timing correction. No dt/ellipse preselection. dt windows constrain counting/fits, not the histogram fill. The common secondary HCal-ECal coincidence cut applies when enabled.
+Processed ROOT events 100000; secondary-selected ECal events 16654; bar-contributing events 5839; display [-50,0] ns, bin width 1 ns
+Scan axis: rx; thresholds (m): 1 0.5 0.25 0.15 0.1 0.08 0.06 0.04
+Loose baseline: ToT > 0 and ToT >= 0 ns; |rx| <= 1 m; 0 < raw LE < 60 ns. Vary only the named axis; efficiency is relative pulse-signal retention, S/S0.
+Raw-LE spectra use the same selected pulses as dt spectra, including dt underflow/overflow; no signal-window selection or background subtraction. Bin width 1 ns; display [0,60] ns (last edge extended to a full bin); raw_pulse_retention is an unsubtracted all-dt count ratio.
+LE and rx cuts may reshape dt and invalidate the sigmoid approximation. Failed fits remain unavailable; do not multiply individual efficiencies. Combined-cut studies are deferred.
+Observed accounting: retained+rejected pulses equals the same loose baseline, including flow bins. Each event is counted once: retained if any qualifying bar pulse survives; lost only if none survive. Window events separately require any pulse in the fixed signal window, so their denominator is baseline window events, not all bar events.
+events_with_rejected_pulses includes partially retained events; it is not lost_bar_events. Signal-window candidates include background and are not truth-tagged signal. Sideband rejection is an observed-count proxy, not fitted background rejection.
+Rejected dt spectra receive their own sideband-only sigmoid fit with the same signal exclusion. rejected_window_excess=N_rejected_window-B_rejected_window is a model-dependent pulse diagnostic, not a count of genuine lost events; no statistical error is estimated for this diagnostic. Empty rejected samples have exactly zero counts/excess with no fit. Insufficient/failed fits stay unavailable. No subtraction of two fitted curves is used.
+Observed survival fractions describe this sample without model fits or bootstrap; no uncertainty bars or absolute detector-efficiency interpretation. Existing fitted retention/rejection and bootstrap outputs remain available as separate diagnostics.
+observed_cut_survival.pdf overlays observed baseline fractions with fitted S/S0. Each observed metric uses its own loose-baseline denominator, not all ECal events. Window counts include background. Fitted bars use the existing event bootstrap; missing-error points are omitted when bootstrap is requested. Ratios outside [0,1] remain visible. Titles, legends, fit diagnostics and selections are below the data pad. The old combined_cut_summary.pdf is no longer produced.
+Exploratory study: no automatic best-cut selection, holdout validation, or absolute detector-efficiency claim. Each run has its own baseline.
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg0_0.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg0_0_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg1_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg1_1_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg2_2.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg2_2_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg3_3.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg3_3_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg4_4.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg4_4_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg5_5.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg5_5_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg6_6.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg6_6_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg7_7.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg7_7_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg8_8.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg8_8_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg9_9.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg9_9_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg10_10.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg10_10_1.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg11_11.root
+Input ROOT file: /Users/spaubt/CDet_replay/sbs/data/cdet_6077_stream0_2_seg11_11_1.root
+Display bounds are not cuts; out-of-range values remain in flow bins.
