@@ -556,6 +556,27 @@ coincidence cut. Its sign changed from ECal-minus-HCal on December 9; its output
 is now `run<run>_hcal_minus_ecal_adc_time.pdf`. The unshifted distribution shows
 the configured coincidence bounds as dashed lines without discarding its tails.
 
+The routine also saves `run<run>_bar<bar>_timing_overlay_signal.pdf` on canvas
+`cPulseTimingOverlaySignal`. This duplicate keeps **both CDet curves unchanged**
+and gates only HCal-minus-ECal: an event contributes once if at least one
+qualifying pulse in the selected bar has stored `pulse.ecal_residual` in
+`[cut_study.count_dt_min_ns, cut_study.count_dt_max_ns)` (currently [-32,-22) ns
+for run 6077). The gate uses the stored residual, not the HCal-minus-CDet
+difference, fitted mean, or shifted HCal-minus-ECal value. A second qualifying
+pulse outside the window does not veto the event; multiple in-window pulses
+still give one HCal-minus-ECal entry. No background subtraction is applied.
+
+Terminal output and both overlay cut reports list the selected timed-ECal event
+population, events with any qualifying bar hit, events with a signal-window hit,
+bar-hit events with none in the window, events with no qualifying bar hit, and
+the total without a qualifying bar hit in the window. With coincidence enabled,
+all categories require that HCal-minus-ECal cut. With it disabled, output
+explicitly labels the population as all selected events with valid HCal timing.
+The all-ECal denominator includes zero-CDet events. "Qualifying" means the
+existing loading, LE, ToT, rx and finite-timing requirements; these are not
+counts of all raw hardware hits or an absolute detector-efficiency measurement.
+The gated report is `plotPulseStudyTimingOverlay_signal_cuts.txt`.
+
 Earlier saved overlay previews and validation counts below used the old
 pulse-multiplicity weighting for HCal-minus-ECal. Regenerate the overlay with
 the current macro to obtain the once-per-event curve.
@@ -835,3 +856,22 @@ HCal-minus-ECal had exactly three, one per event at the expected time. The
 check also covered wrong-bar and failed-cut pulses, invalid timing, events with
 only out-of-display CDet pulses, zero-CDet events and repeated calls. The
 standalone all-ECal timing histogram retained its original event counts.
+
+### Signal-window event overlay checks (December 10, 2026)
+
+Compiled synthetic checks covered multiple pulses per event, mixed in/out-window
+pulses, inclusive −32 ns and exclusive −22 ns boundaries, configured window
+changes, stored-residual versus plotted-time differences, wrong bars, failed
+pulse cuts, missing times, flow bins, zero-CDet events, coincidence disabled,
+repeated calls and reload cleanup. Ten qualifying pulses across seven events
+gave 10/10/7 entries in the original overlay and 10/10/4 in the duplicate.
+Both CDet histograms were identical bin by bin, including flow bins.
+
+A 100,000-event run-6077 check used ECal (−5,5) ns, LE (0,60) ns, ToT > 0,
+|rx| <= 0.15 m, and HCal-minus-ECal [-10,10] ns. Of 16,654 selected coincidence
+events, 2,151 had a qualifying bar-30 pulse: 804 had a signal-window pulse and
+1,347 had none in that window. Another 14,503 had no qualifying bar-30 pulse.
+These are conditional sample counts, not a bar-efficiency result. The rendered
+signal-gated overlay was inspected.
+
+![Bar-30 timing overlay with only HCal-minus-ECal gated on a CDet signal-window hit](PusleStudy/signal_window_overlay_preview/run6077_bar30_signal_overlay.png)

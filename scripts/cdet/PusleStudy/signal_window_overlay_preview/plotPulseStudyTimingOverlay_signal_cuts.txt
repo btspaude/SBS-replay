@@ -1,0 +1,37 @@
+Routine: plotPulseStudyECalHCalTime
+Configuration: /Users/spaubt/CDet_replay/git-repo/sbs_devel/SBS-replay/scripts/cdet/CDet_run6077_pulse_pixel_timing.conf
+Run 6077 (LH2)
+
+LOADING CUTS (recorded when the saved sample was loaded)
+Loading: E_ECal > 3 GeV (upper cut off), -5 < t_ECal < 5 ns
+Loading: 0 < ToT (ns; upper cut off); 0 < LE < 60 ns; finite |rx| <= 1 m, |ry| <= 0.36 m; ecal_eligible and calib_valid > 0.5; replay spatial_pass not required
+Loading requires pulse.ecal_eligible and pulse.calib_valid > 0.5; spatial bounds are recorded above.
+Saved pulse events have at least one pulse passing loading cuts.
+Secondary routines cannot recover events rejected by the loading ECal cuts.
+Secondary routines cannot recover pulses rejected during loading.
+
+SELECTION IN THIS ROUTINE
+HCal-ECal: [-10, 10] ns
+Uses unshifted sbs.hcal.adctime - earm.ecal.adctime, inclusive bounds; missing HCal cluster/time rejected. Same cut applies to pulse events and ECal denominators; zero-CDet events remain eligible.
+Bar 30; |rx| <= 0.15 m; 0 < raw LE < 60 ns
+0 < ToT (ns; upper cut off)
+E_ECal > 3 GeV (upper cut off)
+No secondary ECal time cut.
+
+PLOT / FIT SETTINGS AND EXCEPTIONS
+ECal-CDet and HCal-CDet count selected pulses, including display flow bins. Shifted HCal-ECal counts selected events once, requiring a qualifying selected-bar pulse; any additional signal-window gate is described below. Missing HCal cluster/time or corrected LE disqualifies a pulse. No area normalization or HCal-ECal multiplicity weighting is applied.
+Differences: ECal ADC - corrected LE; HCal ADC - corrected LE; HCal ADC - ECal ADC + good_pulse.single_timing_center_ns. All times in ns. No extra propagation correction or fit. The shift is for display only.
+No dt-window or ellipse selection on the CDet curves. Loading eligibility/calibration/spatial requirements remain. The separate all-ECal HCal-ECal event histogram is before the secondary coincidence cut.
+Processed events 100000; candidate pulses 3210; unavailable timing 0; matched events 2151; matched pulses 3210
+Residual range [-50,0) ns; width 1 ns; configured display shift -26 ns
+Only HCal-ECal is additionally gated: fill once per event with at least one qualifying selected-bar pulse satisfying -32 <= stored pulse.ecal_residual < -22 ns. Both CDet histograms are identical to the ungated overlay, including pulses outside the signal window. This is a timing-window selection, not a truth-signal tag.
+Good HCal-ECal coincidence [-10, 10] ns: 16654 events
+With at least one qualifying bar-30 hit: 2151 events
+With at least one qualifying bar-30 hit in stored ecal_residual [-32, -22) ns: 804 events
+With qualifying bar-30 hits, but NONE in the signal window: 1347 events
+With NO qualifying bar-30 hit: 14503 events
+Total with NO qualifying bar-30 hit in the signal window: 15850 events
+ECal ADC - corrected CDet LE (per pulse): entries 3210, underflow 1051, overflow 0
+HCal ADC - corrected CDet LE (per pulse): entries 3210, underflow 1111, overflow 0
+HCal ADC - ECal ADC -26 ns (once/event; signal-gated): entries 804, underflow 0, overflow 0
+Display bounds are not cuts; out-of-range values remain in flow bins.
