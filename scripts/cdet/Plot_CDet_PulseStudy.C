@@ -204,6 +204,7 @@ TH1D* hPulseBackgroundRxSingle = nullptr;
 TH2D* hPulseBackgroundDtVsRxMultiple = nullptr;
 TH2D* hPulseBackgroundDtVsRxSingle = nullptr;
 TH1D* hECalAdcTime = nullptr;
+TH1D* hHCalAdcTime = nullptr;
 TH1D* hPulseECalHCalAdcTime = nullptr;
 TH1D* hPulseTimingOverlay[3] = {};
 TH1D* hPulseTimingOverlaySignal[3] = {};
@@ -518,6 +519,8 @@ void ClearPulseStudyVectors()
   delete gROOT->GetListOfCanvases()->FindObject("cPulseStudyECalAdcTime");
   delete hECalAdcTime;
   hECalAdcTime = nullptr;
+  delete hHCalAdcTime;
+  hHCalAdcTime = nullptr;
   delete gROOT->GetListOfCanvases()->FindObject("cPulseECalHCalAdcTime");
   delete hPulseECalHCalAdcTime;
   hPulseECalHCalAdcTime = nullptr;
@@ -667,8 +670,10 @@ void Plot_CDet_PulseStudy(
       + TString::Format(", %.12g < t_{ECal} < %.12g ns", ECalMinT, ECalMaxT);
   pulseStudyLoadingPulseCuts = "Loading: " + PulseStudyToTCutLabel(TotMin, TotMax, applyToTMax, false)
       + TString::Format("; %.12g < LE < %.12g ns; finite |rx| <= %.12g m, |ry| <= %.12g m; ecal_eligible and calib_valid > 0.5; replay spatial_pass not required", LeMin, LeMax, RxMax, RyMax);
-  hECalAdcTime = new TH1D("hECalAdcTime", TString::Format("%s: ECal ADC time, saved events;ECal ADC time (ns);Events", PulseStudyRunLabel(config, RunNumber).Data()), int(std::ceil((ECalDisplayMax - ECalDisplayMin) / ECalBinWidth)), ECalDisplayMin, ECalDisplayMax);
+  hECalAdcTime = new TH1D("hECalAdcTime", TString::Format("%s: ECal/HCal ADC time, saved events;ADC time (ns);Events", PulseStudyRunLabel(config, RunNumber).Data()), int(std::ceil((ECalDisplayMax - ECalDisplayMin) / ECalBinWidth)), ECalDisplayMin, ECalDisplayMax);
   hECalAdcTime->SetDirectory(nullptr);
+  hHCalAdcTime = new TH1D("hHCalAdcTime", "HCal ADC time, saved events;ADC time (ns);Events", hECalAdcTime->GetNbinsX(), ECalDisplayMin, ECalDisplayMax);
+  hHCalAdcTime->SetDirectory(nullptr);
 
   // 3. SET YOUR TTREEREADERS HERE, before the event loop.
   TTreeReader reader(&T);
@@ -824,7 +829,8 @@ void Plot_CDet_PulseStudy(
     vPulseYResiduals.push_back(thisEventPulseYResiduals);
     vPulseDt.push_back(thisEventPulseDt);
     hECalAdcTime->Fill(*ECalAdcTime); // Scalar: once per saved event, not per pulse.
-    hHCalAdcTime->Fill(*HCalAdcTime);
+    // The aligned vector marks absent clusters or invalid HCal times as NaN.
+    if (std::isfinite(vHCalAdcTime.back())) hHCalAdcTime->Fill(vHCalAdcTime.back());
   }
   if (EventCounter != limit) {
     std::cerr << "[CDet pulse study] Reader stopped after " << EventCounter << '/' << limit
@@ -841,13 +847,19 @@ void Plot_CDet_PulseStudy(
   TCanvas* cECalTime = new TCanvas("cPulseStudyECalAdcTime", TString::Format("%s: ECal ADC time", PulseStudyRunLabel(config, RunNumber).Data()), 1000, 750);
   cECalTime->SetTopMargin(0.10);
   hECalAdcTime->SetStats(false);
+  hHCalAdcTime->SetStats(false);
+  const double adcPeak = std::max(hECalAdcTime->GetBinContent(hECalAdcTime->GetMaximumBin()),
+                                  hHCalAdcTime->GetBinContent(hHCalAdcTime->GetMaximumBin()));
+  hECalAdcTime->SetMinimum(0.);
+  hECalAdcTime->SetMaximum(1.5*std::max(1.,adcPeak));
   hECalAdcTime->Draw("HIST");
   hHCalAdcTime->SetLineColor(kRed);
   hHCalAdcTime->Draw("HIST SAME");
   TLegend* leg = new TLegend(0.55, 0.75, 0.90, 0.90);
+  leg->SetBit(kCanDelete);
   leg->SetHeader(TString::Format("Run %d: ECal/HCal ADC time", RunNumber), "C");
-  leg->AddEntry(hECalAdcTime, TString::Format("ECal: %zu events", vECalAdcTime.size()), "l");
-  leg->AddEntry(hHCalAdcTime, TString::Format("HCal: %zu events", vHCalAdcTime.size()), "l");
+  leg->AddEntry(hECalAdcTime, TString::Format("ECal: %.0f events", hECalAdcTime->GetEntries()), "l");
+  leg->AddEntry(hHCalAdcTime, TString::Format("HCal: %.0f timed events", hHCalAdcTime->GetEntries()), "l");
   leg->Draw();
   cECalTime->Modified();
   cECalTime->Update();
@@ -856,7 +868,7 @@ void Plot_CDet_PulseStudy(
     if (!PulseStudyWriteCutReport(TString::Format("PusleStudy/run%d_loading_cuts.txt", RunNumber), "Plot_CDet_PulseStudy", configFile, config,
         {"Explicit loading rx/ry bounds above replace replay spatial_pass; no ellipse in the main loop.",
          "ToT lower bound is always applied, regardless of ApplyToTCut. ECal energy/time and raw LE windows use strict inequalities.",
-         "The ECal histogram counts events with at least one accepted CDet pulse."},
+         "The ECal histogram counts events with at least one accepted CDet pulse; the HCal overlay uses the same saved events but additionally requires a cluster with finite ADC time. Neither applies the secondary HCal-ECal cut."},
         {TString::Format("Segments %d..%d; requested events %lld; processed events %lld; saved events %zu", minSeg, maxSeg, nevents, EventCounter, vPulseID.size()),
          TString::Format("Input directory: %s", directory)})) return;
     PulseStudySaveCanvas(cECalTime, TString::Format("PusleStudy/run%d_ecal_adc_time.pdf", RunNumber));
