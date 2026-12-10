@@ -821,6 +821,7 @@ void Plot_CDet_PulseStudy(
     vPulseYResiduals.push_back(thisEventPulseYResiduals);
     vPulseDt.push_back(thisEventPulseDt);
     hECalAdcTime->Fill(*ECalAdcTime); // Scalar: once per saved event, not per pulse.
+    hHCalAdcTime->Fill(*HCalAdcTime);
   }
   if (EventCounter != limit) {
     std::cerr << "[CDet pulse study] Reader stopped after " << EventCounter << '/' << limit
@@ -838,8 +839,16 @@ void Plot_CDet_PulseStudy(
   cECalTime->SetTopMargin(0.10);
   hECalAdcTime->SetStats(false);
   hECalAdcTime->Draw("HIST");
+  hHCalAdcTime->SetLineColor(kRed);
+  hHCalAdcTime->Draw("HIST SAME");
+  TLegend* leg = new TLegend(0.55, 0.75, 0.90, 0.90);
+  leg->SetHeader(TString::Format("Run %d: ECal/HCal ADC time", RunNumber), "C");
+  leg->AddEntry(hECalAdcTime, TString::Format("ECal: %zu events", vECalAdcTime.size()), "l");
+  leg->AddEntry(hHCalAdcTime, TString::Format("HCal: %zu events", vHCalAdcTime.size()), "l");
+  leg->Draw();
   cECalTime->Modified();
   cECalTime->Update();
+  
   if (!gSystem->AccessPathName("PusleStudy") || gSystem->mkdir("PusleStudy", true) == 0) {
     if (!PulseStudyWriteCutReport(TString::Format("PusleStudy/run%d_loading_cuts.txt", RunNumber), "Plot_CDet_PulseStudy", configFile, config,
         {"Explicit loading rx/ry bounds above replace replay spatial_pass; no ellipse in the main loop.",
