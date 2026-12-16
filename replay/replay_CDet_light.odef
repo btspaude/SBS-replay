@@ -1,0 +1,4 @@
+# CDet output for replay_gep_light.odef (requiretrack=1).
+# Keep all raw-hit, pulse, pair and timing branches for CDet studies.
+# ECal/HCal output is included separately by replay_gep_light.odef.
+block earm.cdet.*

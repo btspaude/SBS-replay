@@ -36,7 +36,8 @@
 using namespace std;
 
 void replay_gep(UInt_t runnum, Long_t nevents=-1, Long_t firstevent=1, const char *fname_prefix="gep5", UInt_t firstsegment=0, UInt_t maxsegments=1, 
-		Int_t maxstream=2, Int_t pedestalmode=0, Int_t cmplots=0, Int_t firststream=0, Int_t dogems=1, Int_t requiretrack=0, Int_t nontrackingmode=0)
+		Int_t maxstream=2, Int_t pedestalmode=0, Int_t cmplots=0, Int_t firststream=0, Int_t dogems=1, Int_t requiretrack=0, Int_t nontrackingmode=0,
+                const char *cutfile="")
 {
     THaAnalyzer* analyzer = new THaAnalyzer;
     
@@ -241,12 +242,14 @@ void replay_gep(UInt_t runnum, Long_t nevents=-1, Long_t firstevent=1, const cha
 
     analyzer->SetOdefFile( odef_filename );
 
-    TString cdef_filename = "replay_gep.cdef"; // TO BE MADE!
+    TString cdef_filename = "replay_gep.cdef";
 
     if( requiretrack > 0 ) cdef_filename = "replay_gep_farm.cdef";
-    
-    cdef_filename.Prepend( prefix );
+    // An explicit cut file overrides the defaults for specialized workflows.
+    if( cutfile && *cutfile ) cdef_filename = cutfile;
+    if( !cdef_filename.BeginsWith("/") ) cdef_filename.Prepend( prefix );
 
+    cout << "Replay cut file: " << cdef_filename << endl;
     analyzer->SetCutFile( cdef_filename );
 
     st = analyzer->Init(run);

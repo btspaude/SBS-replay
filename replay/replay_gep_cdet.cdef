@@ -1,0 +1,19 @@
+# Add cuts here
+
+Block: CoarseReconstruct
+GoodCoinTime earm.ecal.nclus>0&&sbs.hcal.nclus>0&&abs(earm.ecal.atimeblk-sbs.hcal.atimeblk)<15.0
+CoarseReconstruct_master GoodCoinTime
+
+Block: Physics
+GoodFrontTrack sbs.tr.n>0
+GoodBackTrack sbs.gemFPP.track.ntrack>0
+GoodECAL earm.ecal.nclus>0
+GoodHCAL sbs.hcal.nclus>0
+GoodECALHCAL GoodECAL||GoodHCAL
+GoodCaloBlockNum earm.ecal.nblk>2&&sbs.hcal.nblk>1
+GoodTrVz abs(sbs.tr.vz[0]+0.1)<0.25
+AnyTrack GoodFrontTrack||GoodBackTrack
+
+#Physics_master GoodECALHCAL
+# for online replays don't require a track.
+Physics_master GoodECALHCAL&&GoodFrontTrack&&GoodCaloBlockNum&&GoodTrVz
